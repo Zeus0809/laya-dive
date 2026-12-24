@@ -67,6 +67,11 @@ def keys(text):
     return [*dict.fromkeys(mods), key]
 
 
+BAR = r"{}(?:the )?(?:(?:browser|chrome|safari)'?s? )?(?:(?:address|url|location) (?:bar|line|field|box)|search (?:bar|line))(?: in (?:the )?(?:browser|chrome|safari))?"
+# "the left tab", "switch to a tab left", "go to the tab that's left from the current tab"
+TAB = r"(?:(?:go|switch|move|jump|change|next)\b[\w' ]*?)?(?:the |a |one )*(?:tabs? (?:(?:that's|that is|which is) )?(?:to |on )?(?:the )?{0}\b[\w' ]*|{0} tab)"
+NTH = {"first": "one", "second": "two", "third": "three", "fourth": "four", "fifth": "five", "sixth": "six", "seventh": "seven", "eighth": "eight"}
+GO_TAB = re.compile(rf"^(?:(?:go|switch|move|jump) to |open |show )?(?:the )?(?:tab (?:number )?(\w+)|({'|'.join(NTH)}) tab)$", re.I)
 # Plain words for one shortcut. The host knows which keys do it on its system.
 SAY = {
     "line_start": r"(?:go|move|jump)?(?: the cursor)?(?: to)? ?(?:the )?(?:start|beginning) of (?:the |this )?line",
@@ -89,12 +94,13 @@ SAY = {
     "hide_app": r"hide (?:this|the|this app|the app|it)", "hide_others": r"hide (?:the |all )?(?:others?|other apps|everything else)",
     "switch_app": r"switch apps?|(?:go (?:back )?to |switch (?:back )?to )?(?:the )?(?:last|previous) app",
     "spotlight": r"(?:open )?spotlight(?: search)?", "emoji": r"(?:open |show )?(?:the )?emojis?(?: picker| keyboard)?",
-    "next_space": r"(?:swipe left|(?:go to |switch to )?(?:the )?next (?:space|desktop)|(?:move |go )?(?:one )?(?:space|desktop) (?:to the )?right)",
-    "previous_space": r"(?:swipe right|(?:go to |switch to )?(?:the )?(?:previous|last) (?:space|desktop)|(?:move |go )?(?:one )?(?:space|desktop) (?:to the )?left)",
+    "next_space": r"(?:(?:a )?swipe left|(?:go to |switch to )?(?:the )?next (?:space|desktop)|(?:move |go )?(?:one )?(?:space|desktop) (?:to the )?right)",
+    "previous_space": r"(?:(?:a )?swipe right|(?:go to |switch to )?(?:the )?(?:previous|last) (?:space|desktop)|(?:move |go )?(?:one )?(?:space|desktop) (?:to the )?left)",
     "look_up": r"look up (?:this|that|the) word|define (?:this|that)(?: word)?", "force_quit_menu": r"(?:open |show )?(?:the )?force quit(?: menu| window)?",
-    "address_bar": r"(?:go to |click |select )?(?:the )?(?:address|url|location) bar", "find_next": r"find (?:the )?next(?: one)?|next match",
+    "address_bar": BAR.format(r"(?:(?:go to|click(?: on| in| into)?|select|focus(?: on)?|use) |on )?"), "clear_address_bar": BAR.format(r"(?:clear|empty|erase|delete) (?:out )?"),
+    "previous_tab": TAB.format("left"), "next_tab": TAB.format("right"), "find_next": r"find (?:the )?next(?: one)?|next match",
     "zoom_reset": r"(?:actual|normal|reset) (?:size|zoom)|zoom reset|reset the zoom", "settings": r"(?:open )?(?:the )?(?:app|app's|this app's) (?:settings|preferences)",
-    "new_folder": r"(?:make |create )?(?:a )?new folder", "get_info": r"get info|show info", "duplicate": r"duplicate(?: (?:it|this|that|this file|the file))?",
+    "back": r"(?:go )?(?:(?:one|a) page back|back (?:one|a) page)", "new_folder": r"(?:make |create )?(?:a )?new folder", "get_info": r"get info|show info", "duplicate": r"duplicate(?: (?:it|this|that|this file|the file))?",
     "trash": r"(?:move|put|throw|drag) (?:it|this|that|them|these|(?:this|the|that) (?:file|folder)|(?:these|the) files) (?:to|in|into) (?:the )?(?:trash|bin)|(?:delete|trash) (?:this|the|that|these|the selected) (?:files?|folders?)",
     "empty_trash": r"empty (?:the )?(?:trash|bin)", "folder_up": r"(?:go )?up (?:a|one) (?:folder|level)|(?:the )?(?:parent|enclosing) folder", "hidden_files": r"(?:show|hide) (?:the )?hidden files",
 }  # fmt: skip
@@ -152,6 +158,8 @@ def _place(words):
 
 def read(step):
     text, n = times(step.strip(" .!?"))
+    if re.fullmatch(r"click (?:out|away|outside)(?: of (?:it|this|that))?", text, re.I):
+        return "shortcut", {"name": "escape", "times": 1}, "Escape"
     m = CLICK.match(text)
     if m:
         mods = [MODS[w] for w in re.findall(r"[a-z]+", m.group(1).lower())]
@@ -174,6 +182,11 @@ def read(step):
     for pattern, call, args, label in DO:
         if pattern.fullmatch(text):
             return call, dict(args), label
+    m = GO_TAB.match(text)
+    if m:
+        i = number(NTH.get((m.group(2) or "").lower()) or re.sub(r"^to$", "two", m.group(1) or "", flags=re.I)) or 0
+        if 1 <= i <= 8:
+            return "shortcut", {"name": f"tab_{i}"}, f"Tab {i}"
     for name, pattern in SAY:
         if pattern.fullmatch(text):
             return "shortcut", {"name": name, "times": n}, name.replace("_", " ").capitalize()

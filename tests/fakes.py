@@ -31,7 +31,7 @@ class FakeHost:
 
     @property
     def acted(self):
-        quiet = {"list_apps", "frontmost", "elements", "confirm", "vault_get", "vault_set"}
+        quiet = {"list_apps", "frontmost", "elements", "confirm", "vault_get", "vault_set", "look"}
         return [c for c in self.calls if c[0] not in quiet]
 
 
@@ -53,6 +53,11 @@ class FakeEngines:
     def write(self, system, user, max_tokens=0, schema=None):
         self.asked.append(user)
         return self.written
+
+    def write_stream(self, *a, **k):
+        text = self.write(*a, **k)
+        for i in range(0, len(text), 7):
+            yield text[i : i + 7]
 
     def transcribe(self, wav, hint=""):
         return self.text

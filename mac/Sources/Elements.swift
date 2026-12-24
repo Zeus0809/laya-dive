@@ -7,6 +7,7 @@ struct Element {
     let ax: AXUIElement?
     let frame: CGRect // screen points, origin top left
     let pid: pid_t
+    var state = "" // whether a box is ticked, where a slider is
 }
 
 /// Reads the controls of the front window from the accessibility tree, and by OCR where an app has none.
@@ -57,6 +58,117 @@ enum Elements {
         return awake.insert(app.processIdentifier).inserted && chromium.contains(app.bundleIdentifier ?? "")
     }
 
+    /// Is there something that scrolls at this point: a page, a list, a text?
+    static func scrolls(at p: CGPoint, in app: pid_t) -> Bool {
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(p.x), Float(p.y), &hit) == .success else { return false }
+        var owner: pid_t = 0
+        guard let first = hit, AXUIElementGetPid(first, &owner) == .success, owner == app else { return false }
+        for _ in 0 ..< 40 {
+            guard let e = hit else { return false }
+            if let role = attr(e, kAXRoleAttribute) as? String, role == "AXWebArea" || role == "AXScrollArea" { return true }
+            guard let up = attr(e, kAXParentAttribute), CFGetTypeID(up) == AXUIElementGetTypeID() else { return false }
+            hit = (up as! AXUIElement)
+        }
+        return false
+    }
+
+    // Checking that something happened. All of this is only ever compared with an earlier look, so contents are
+    // reduced to a hash, seeded anew at each launch, before the core gets them.
+
+    static func look(deep: Bool, fresh: Bool, marking: Bool, tabs counting: Bool) -> [String: Any] {
+        guard let app = try? front() else { return ["app": ""] }
+        let ax = AXUIElementCreateApplication(app.processIdentifier), w = window(of: app)
+        var out: [String: Any] = ["app": app.bundleIdentifier ?? "", "windows": ((attr(ax, kAXWindowsAttribute) as? [AXUIElement]) ?? []).count]
+        out["title"] = w.flatMap { attr($0, kAXTitleAttribute) as? String } ?? ""
+        out["frame"] = w.flatMap { frame(attr($0, kAXPositionAttribute), attr($0, kAXSizeAttribute)) }.map { "\($0)" } ?? ""
+        if let f = element(ax, kAXFocusedUIElementAttribute) {
+            out["role"] = attr(f, kAXRoleAttribute) as? String ?? ""
+            out["focus"] = "\(CFHash(f))"
+            let hidden = attr(f, kAXSubroleAttribute) as? String == "AXSecureTextField"
+            if !hidden, let v = attr(f, kAXValueAttribute) as? String { out["value"] = "\(v.hashValue)" }
+        }
+        if counting, let w { out["tabs"] = tabs(w) }
+        if marking { out["moved"] = mark(app.processIdentifier) > 0 ? false : NSNull() } else { out["moved"] = moved() ?? NSNull() as Any }
+        if deep {
+            // A fresh look isn't kept: the ids handed out earlier must go on meaning the same controls.
+            lock.lock(); let known = Array(last.values); lock.unlock()
+            let all = (fresh ? (try? read(keep: false)) ?? [] : known).filter { $0.role != "menu" }.sorted { $0.id < $1.id }
+            var h = Hasher()
+            for e in all { h.combine(e.label); h.combine(e.role); h.combine(e.state); h.combine(Int(e.frame.minX)); h.combine(Int(e.frame.minY)) }
+            out["deep"] = "\(all.count) \(h.finalize())"
+        }
+        return out
+    }
+
+    /// How many tabs the window has and which is in front: a new empty tab looks just like the empty tab before it.
+    /// Empty when there is no tab bar to be found.
+    static func tabs(_ window: AXUIElement) -> String {
+        var queue = [window], head = 0
+        let end = Date().addingTimeInterval(0.25)
+        while head < queue.count, head < 900, Date() < end {
+            let e = queue[head], role = attr(e, kAXRoleAttribute) as? String
+            head += 1
+            if role == "AXWebArea" { continue }
+            let below = (attr(e, kAXChildrenAttribute) as? [AXUIElement]) ?? []
+            if role == "AXTabGroup" {
+                let all = below.filter { attr($0, kAXRoleAttribute) as? String == "AXRadioButton" }
+                if !all.isEmpty { return "\(all.count) \(all.firstIndex { (attr($0, kAXValueAttribute) as? NSNumber)?.intValue == 1 } ?? -1)" }
+            }
+            queue += below.prefix(100)
+        }
+        return ""
+    }
+
+    private static var anchors: [(AXUIElement, String)] = []
+
+    private static func place(_ e: AXUIElement) -> String? {
+        if attr(e, kAXRoleAttribute) as? String == kAXScrollBarRole { return (attr(e, kAXValueAttribute) as? NSNumber).map { "\($0)" } }
+        return frame(attr(e, kAXPositionAttribute), attr(e, kAXSizeAttribute)).map { "\($0)" }
+    }
+
+    /// Remembers a few things in the page or list under the pointer, and where they are, so that `moved` can tell
+    /// whether they went anywhere. The same controls are looked at again: asking what is at a point gives a different
+    /// answer from one time to the next even on a page that stands still.
+    static func mark(_ app: pid_t) -> Int {
+        var found: [(AXUIElement, String)] = []
+        defer { lock.lock(); anchors = found; lock.unlock() }
+        guard let front = try? front(), let w = window(of: front), let f = frame(attr(w, kAXPositionAttribute), attr(w, kAXSizeAttribute)) else { return 0 }
+        let system = AXUIElementCreateSystemWide(), p = f.contains(Pointer.here) ? Pointer.here : CGPoint(x: f.midX, y: f.midY)
+        func at(_ p: CGPoint) -> AXUIElement? {
+            var hit: AXUIElement?, owner: pid_t = 0
+            guard AXUIElementCopyElementAtPosition(system, Float(p.x), Float(p.y), &hit) == .success, let hit, AXUIElementGetPid(hit, &owner) == .success, owner == app else { return nil }
+            return hit
+        }
+        func isArea(_ e: AXUIElement) -> Bool { ["AXWebArea", "AXScrollArea"].contains(attr(e, kAXRoleAttribute) as? String ?? "") }
+        func add(_ e: AXUIElement) { if !isArea(e), !found.contains(where: { CFEqual($0.0, e) }), let at = place(e) { found.append((e, at)) } }
+        var e = at(p), area: AXUIElement?
+        for _ in 0 ..< 40 {
+            guard let x = e else { break }
+            if isArea(x) {
+                if area == nil { area = x }
+                for bar in [kAXVerticalScrollBarAttribute, kAXHorizontalScrollBarAttribute] { if let b = element(x, bar) { add(b) } }
+                if attr(x, kAXRoleAttribute) as? String == "AXScrollArea" { break }
+            }
+            e = element(x, kAXParentAttribute)
+        }
+        guard let area, let box = frame(attr(area, kAXPositionAttribute), attr(area, kAXSizeAttribute))?.intersection(f), !box.isNull, box.width > 4 else { return found.count }
+        for (x, y) in [(0.5, 0.25), (0.3, 0.45), (0.5, 0.6), (0.35, 0.75), (0.6, 0.9)] { if let e = at(CGPoint(x: box.minX + box.width * x, y: box.minY + box.height * y)) { add(e) } }
+        // Between paragraphs there is only the page itself. Then whatever it holds will do.
+        var level = [area]
+        for _ in 0 ..< 8 where found.count < 3 {
+            level = Array(level.flatMap { ((attr($0, kAXChildrenAttribute) as? [AXUIElement]) ?? []).prefix(12) }.prefix(24))
+            for e in level.prefix(6) { add(e) }
+        }
+        return found.count
+    }
+
+    /// Did anything that was marked move or go away? Nil when nothing could be marked.
+    static func moved() -> Bool? {
+        lock.lock(); let all = anchors; lock.unlock()
+        return all.isEmpty ? nil : all.contains { place($0.0) != $0.1 }
+    }
+
     /// Runs `body` with the browser's assistive mode off: it animates window moves and gets them wrong.
     static func still(_ app: NSRunningApplication, _ body: () throws -> Void) rethrows {
         guard chromium.contains(app.bundleIdentifier ?? "") else { return try body() }
@@ -87,7 +199,7 @@ enum Elements {
     private static let wanted = [kAXRoleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute, kAXPositionAttribute, kAXSizeAttribute,
                                  kAXChildrenAttribute, "AXPlaceholderValue", kAXHelpAttribute, kAXSubroleAttribute, "AXVisibleChildren"] as CFArray
 
-    static func read(limit: Int = 350, budget: TimeInterval = 0.9, unnamed: Bool = false) throws -> [Element] {
+    static func read(limit: Int = 350, budget: TimeInterval = 0.9, unnamed: Bool = false, keep: Bool = true) throws -> [Element] {
         let app = try front()
         let ax = AXUIElementCreateApplication(app.processIdentifier)
         guard let window = window(of: app) else { throw Fail("\(app.localizedName ?? "This app") has no window open") }
@@ -118,7 +230,8 @@ enum Elements {
                 label = label.split(whereSeparator: \.isWhitespace).joined(separator: " ")
                 if label.isEmpty, unnamed { label = kind }
                 if !label.isEmpty, label.count <= 160 {
-                    let found = Element(id: 1000 + head, label: label, role: kind, ax: e, frame: box, pid: app.processIdentifier)
+                    let found = Element(id: 1000 + head, label: label, role: kind, ax: e, frame: box, pid: app.processIdentifier,
+                                        state: ["checkbox", "tab", "switch", "slider"].contains(kind) ? "\((v[3] as? NSNumber)?.doubleValue ?? 0)" : "")
                     if visible { out.append(found) } else { below.append(found) }
                 }
             }
@@ -131,7 +244,7 @@ enum Elements {
             out += ocr(bounds, app.processIdentifier, from: 0)
         }
         out += below
-        lock.lock(); last = Dictionary(uniqueKeysWithValues: out.map { ($0.id, $0) }); lock.unlock()
+        if keep { lock.lock(); last = Dictionary(uniqueKeysWithValues: out.map { ($0.id, $0) }); lock.unlock() }
         return out
     }
 

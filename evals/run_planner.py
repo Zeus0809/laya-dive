@@ -61,7 +61,8 @@ PLANS = [
     ("mow the lawn", None),
     ("cook dinner for me", None),
 ]  # fmt: skip
-FORMS = re.compile(r"^(?:open |go to |search for |click |type |press enter|scroll down|new (?:tab|note|window)$)", re.I)
+FORMS = re.compile(r"^(?:open |go to |search for |click |type |press enter|scroll down|new (?:tab|note|window)$|open browser|search youtube for |press command [a-z]$|play music|quit )", re.I)
+SYSTEM = Agent.REWORD.format(apps="Safari, Google Chrome, Notes, TextEdit, Finder, Calendar, Mail, Messages, Music, Spotify, Telegram, Reminders, System Settings, App Store, Terminal, Calculator")
 SCHEMA = {"type": "object", "properties": {"steps": {"type": "array", "maxItems": 8, "items": {"type": "string"}}}, "required": ["steps"], "additionalProperties": False}
 
 
@@ -89,7 +90,7 @@ def main():
             load, times, score = time.perf_counter() - t, [], {True: 0, False: 0}
             for goal, want in PLANS * PASSES:
                 t = time.perf_counter()
-                raw = engines.write(Agent.PLANNER, goal, 300, SCHEMA)
+                raw = engines.write(SYSTEM, f"The user said: {goal}", 300, SCHEMA)
                 times.append(time.perf_counter() - t)
                 try:
                     steps = json.loads(raw)["steps"]

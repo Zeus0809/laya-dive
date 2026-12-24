@@ -6,8 +6,9 @@ enum Keys {
     /// Plain-word shortcuts and the keys macOS uses for them. Several combinations are pressed one after another.
     private static let named: [String: [String]] = [
         "copy": ["cmd c"], "paste": ["cmd v"], "cut": ["cmd x"], "undo": ["cmd z"], "redo": ["cmd shift z"], "select_all": ["cmd a"], "save": ["cmd s"],
-        "new_tab": ["cmd t"], "close_tab": ["cmd w"], "reopen_tab": ["cmd shift t"], "next_tab": ["ctrl tab"], "previous_tab": ["ctrl shift tab"],
-        "refresh": ["cmd r"], "new_window": ["cmd n"], "new": ["cmd n"], "find": ["cmd f"], "find_next": ["cmd g"], "print": ["cmd p"], "address_bar": ["cmd l"],
+        "new_tab": ["cmd t"], "close_tab": ["cmd w"], "reopen_tab": ["cmd shift t"], "tab_1": ["cmd 1"], "tab_2": ["cmd 2"], "tab_3": ["cmd 3"], "tab_4": ["cmd 4"],
+        "tab_5": ["cmd 5"], "tab_6": ["cmd 6"], "tab_7": ["cmd 7"], "tab_8": ["cmd 8"], "last_tab": ["cmd 9"], "next_tab": ["ctrl tab"], "previous_tab": ["ctrl shift tab"],
+        "refresh": ["cmd r"], "new_window": ["cmd n"], "new": ["cmd n"], "find": ["cmd f"], "find_next": ["cmd g"], "print": ["cmd p"], "address_bar": ["cmd l"], "clear_address_bar": ["cmd l", "delete"],
         "zoom_in": ["cmd +"], "zoom_out": ["cmd -"], "zoom_reset": ["cmd 0"], "bold": ["cmd b"], "italic": ["cmd i"], "underline": ["cmd u"], "settings": ["cmd ,"],
         "back": ["cmd ["], "forward": ["cmd ]"], "enter": ["enter"], "escape": ["escape"], "space": ["space"], "tab": ["tab"], "delete": ["delete"],
         "line_start": ["cmd left"], "line_end": ["cmd right"], "text_start": ["cmd up"], "text_end": ["cmd down"], "word_left": ["alt left"], "word_right": ["alt right"],

@@ -82,7 +82,7 @@ class Server:
                     self.proc.kill()
             self.proc = None
 
-    def _request(self, method, path, body, headers, timeout):
+    def _connect(self, timeout):
         # One kept-open connection per thread: a new one costs more than the parsing does.
         conn = getattr(self.local, "conn", None)
         if conn is None or getattr(self.local, "port", None) != self.port:
@@ -96,6 +96,10 @@ class Server:
                 raise EngineError(f"Another program is answering in place of {self.name}, so I stopped")
         if conn.sock:
             conn.sock.settimeout(timeout)
+        return conn
+
+    def _request(self, method, path, body, headers, timeout):
+        conn = self._connect(timeout)
         if self.key:
             headers = {**headers, "Authorization": f"Bearer {self.key}"}
         try:
@@ -123,6 +127,40 @@ class Server:
         if status != 200:
             raise EngineError(f"{self.name} answered {status}: {data[:200].decode(errors='replace')}")
         return json.loads(data)
+
+    def stream(self, path, body, timeout=30.0):
+        """Yields the pieces of an answer as they are written. Closing the generator makes the server stop writing."""
+        self.start()
+        body, conn = json.dumps({**body, "stream": True}).encode(), None
+        try:
+            for attempt in (0, 1):
+                try:
+                    conn = self._connect(timeout)
+                    conn.request("POST", self.prefix + path, body, {"Content-Type": "application/json", "Authorization": f"Bearer {self.key}"})
+                    r = conn.getresponse()
+                    break
+                except (OSError, http.client.HTTPException):
+                    if conn:
+                        conn.close()
+                    self.local.conn = None
+                    if attempt:
+                        raise
+            if r.status != 200:
+                raise EngineError(f"{self.name} answered {r.status}: {r.read(200).decode(errors='replace')}")
+            for line in r:
+                line = line.strip()
+                if line == b"data: [DONE]":
+                    break
+                if line.startswith(b"data: "):
+                    choice = (json.loads(line[6:]).get("choices") or [{}])[0]
+                    if piece := (choice.get("delta") or {}).get("content"):
+                        yield piece
+        except (OSError, ValueError, http.client.HTTPException) as e:
+            raise EngineError(f"{self.name} stopped answering") from e
+        finally:
+            if conn:
+                conn.close()
+            self.local.conn = None
 
 
 class Engines:
@@ -199,13 +237,21 @@ class Engines:
         out = self.whisper.post("/inference", b"".join(parts) + f"--{b}--\r\n".encode(), f"multipart/form-data; boundary={b}")
         return re.sub(r"\s+", " ", out.get("text", "")).strip()
 
-    def write(self, system, user, max_tokens=700, schema=None):
-        self.writer_used = time.monotonic()
-        body = {"messages": [{"role": "system", "content": system}, {"role": "user", "content": user}], "temperature": 0.2, "max_tokens": max_tokens,
+    def _writing(self, system, user, max_tokens, schema):
+        body = {"messages": [{"role": "system", "content": system}, {"role": "user", "content": user}], "temperature": 0, "max_tokens": max_tokens,
                 "chat_template_kwargs": {"enable_thinking": False}}  # newer models think aloud first unless told not to
         if schema:
             body["response_format"] = {"type": "json_schema", "json_schema": {"name": "out", "strict": True, "schema": schema}}
-        out = self.writer.post("/v1/chat/completions", body, timeout=240)
+        return body
+
+    def write_stream(self, system, user, max_tokens=700, schema=None):
+        self.writer_used = time.monotonic()
+        yield from self.writer.stream("/v1/chat/completions", self._writing(system, user, max_tokens, schema), timeout=60)
+        self.writer_used = time.monotonic()
+
+    def write(self, system, user, max_tokens=700, schema=None):
+        self.writer_used = time.monotonic()
+        out = self.writer.post("/v1/chat/completions", self._writing(system, user, max_tokens, schema), timeout=240)
         self.writer_used = time.monotonic()
         return out["choices"][0]["message"]["content"].strip()
 

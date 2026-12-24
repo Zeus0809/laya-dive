@@ -5,11 +5,14 @@ to). Laya picks between the possibilities. The writer model is only used for
 splitting up long goals, and what it proposes goes through the same narrow set of actions.
 """
 
+import json
 import re
 import sys
 import threading
 import time
+from contextlib import closing
 from dataclasses import dataclass, field
+from itertools import chain
 
 from . import facts, hands, match, parse
 from .engines import EngineError
@@ -21,13 +24,26 @@ RISKY = re.compile(
     r"sign out|log out|empty|discard|reset|uninstall|confirm|deactivate|tweet|donate|withdraw)\b",
     re.I,
 )
+BROWSER = re.compile(r"^(?:open|launch|start|go to|switch to|show)(?: up)?(?: me)? (?:the |my |a )?(?:web |internet |default )?browser$", re.I)
 POWER = re.compile(r"^(?:(?:shut ?down|restart|reboot|power (?:off|down)|turn off)(?: (?:the|my|this))? (?:mac|macbook|computer|laptop|machine|system)|shut ?down|restart|reboot|power off)$", re.I)
 PRONOUN = re.compile(r"^(?:it|this|that|this one|that one|this app|the app|)$", re.I)
 SURE = 0.45
+COMMAND = re.compile(rf"^{parse.VERB}\b", re.I)
+# Words that make a sentence one for the Mac even when Laya sees no command in it.
+FOR_THE_MAC = re.compile(rf"^{parse.VERB}\b|\b(?:tabs?|windows?|browser|page|screen|apps?|folders?|bar|mouse|cursor|volume|website|scroll\w*)\b", re.I)
+# Steps a language model may add without asking first: easily undone, and nothing is clicked, sent or closed.
+HARMLESS = re.compile(
+    r"^(?:open (?!.*\bproject\b)|go to |go back|go forward|search |scroll |type |new tab|(?:next|previous) tab|tab \d|refresh|clear the address bar|select |copy$|zoom |"
+    r"volume |mute|unmute|play |pause|(?:next|previous) song|maximize|minimize|put this window|mission control|switch app|show )", re.I
+)
 
 
 class Unclear(Exception):
     """The words did not lead to one action. The message is shown to the user."""
+
+
+class Refused(Unclear):
+    """Understood, or beyond rewording: a language model could not help."""
 
 
 @dataclass
@@ -43,6 +59,9 @@ class Agent:
         self.host, self.engines, self.config, self.voice = host, engines, config, voice
         self.apps, self.projects, self.folders = [], {}, {}
         self.cancelled = threading.Event()
+        self.doubt = False  # the last action went through, but nothing on screen shows it
+        self.remark = None
+        self.assist = True  # off only to measure what the writer model adds
         self.refreshed = 0.0
         self._ahead = None
         self.numbers = None  # ids by spoken number while numbers are on screen, or "grid"
@@ -64,16 +83,14 @@ class Agent:
 
     # From speech to steps
 
-    def hear(self, wav):
-        """Returns what was said, or None if the speaker is not the enrolled one."""
-        text, owner = self.listen(wav)
-        return text if owner else None
+    def listen(self, wav, hinted=True):
+        """Returns what was said and whether the enrolled speaker said it.
 
-    def listen(self, wav):
-        """Returns what was said and whether the enrolled speaker said it."""
+        Without the hint while asleep: given one, Whisper sometimes "hears" it in plain noise.
+        """
         verdict = {}
         check = None
-        if self.voice and self.voice.enrolled:  # not a setting: a file any program can edit must not turn this off
+        if self.voice and self.voice.checking:  # switched off only by the host, never by a file any program can edit
 
             def verify():
                 try:
@@ -84,15 +101,17 @@ class Agent:
 
             check = threading.Thread(target=verify)
             check.start()
-        text = self.engines.transcribe(wav, self.hint())
+        text = self.engines.transcribe(wav, self.hint() if hinted else "")
         if check:
             check.join()
         return text, not check or bool(verdict.get("ok"))
 
-    def run(self, text, started=None):
+    def run(self, text, started=None, still=lambda: True):
         """Carries out everything in one utterance. Returns the results, for tests and logs."""
         started = started or time.monotonic()
         self.cancelled.clear()
+        if not still():  # asked only now, or a stop that came just before the line above would be lost
+            return []
         steps = parse.sites(parse.steps(text), facts.SEARCHES)
         if not steps:
             self.host.status("idle")
@@ -102,7 +121,7 @@ class Agent:
             if self.cancelled.is_set():
                 self.host.status("done", "Stopped")
                 break
-            t = time.monotonic()
+            t, action = time.monotonic(), None
             try:
                 self.host.status("thinking", step, step=i + 1, of=len(steps))
                 if before and self._on_page(step):
@@ -114,6 +133,8 @@ class Agent:
                 else:
                     action = self.resolve(step, first=i == 0)
                 if action is None:
+                    if self.assist and FOR_THE_MAC.search(step) and self._reworded(steps[i:], results, unsure=not COMMAND.match(step)):
+                        break
                     self.host.status("idle", f"Heard: {step}")
                     results.append((step, None, None))
                     continue
@@ -121,15 +142,50 @@ class Agent:
                 before = self.host.call("frontmost") if action.kind == "open_url" and i + 1 < len(steps) else None
                 done = self.perform(action, step) or action.label
                 now = time.monotonic()
-                self.host.status("done", done, say=action.say, ms=round((now - (started if i == 0 else t)) * 1000), decide_ms=round((decided - t) * 1000), step=i + 1, of=len(steps))
+                self.host.status("done", done, say=action.say, ok=not self.doubt, ms=round((now - (started if i == 0 else t)) * 1000), decide_ms=round((decided - t) * 1000), step=i + 1, of=len(steps))
                 results.append((step, action, done))
             except (Unclear, HostError, EngineError) as e:
+                if self.assist and action is None and isinstance(e, Unclear) and not isinstance(e, Refused) and self._reworded(steps[i:], results):
+                    break
                 self.host.status("error", str(e))
                 results.append((step, None, str(e)))
                 break  # later steps usually depend on this one
         if time.monotonic() - self.refreshed > 60:
             threading.Thread(target=self._quiet_refresh, daemon=True).start()
         return results
+
+    def prepare(self):
+        """Loads the writer and has it read its instructions, so the first unclear command isn't the slow one."""
+        try:
+            self.engines.write(self._instructions(), "The user said: hello", 20, self.STEPS)
+        except (EngineError, OSError):
+            pass  # commands the quick path knows still work
+
+    def _reworded(self, steps, results, unsure=False):
+        """What the quick path didn't understand is put to the writer model, which answers in commands the quick path knows."""
+        t, goal = time.monotonic(), ". ".join(steps)
+        self.host.status("working", "Thinking it over")
+        front = self.host.call("frontmost")["name"]
+        did = []
+        try:
+            with closing(self._written(f"App in front: {front}\nThe user said: {goal}")) as found:
+                first = next(found, None)
+                if first is None or first.lower() == steps[0].lower() or self.cancelled.is_set():
+                    return False
+                done = self._carry_out(chain([first], found), unsure, self.REWORD_KINDS, did)
+        except EngineError:
+            if not did:
+                return False
+            self.host.status("error", "I only got part of that done: " + ", ".join(did)[:120])
+            results.append((goal, None, "partly"))
+            return True
+        except (Unclear, HostError) as e:
+            self.host.status("error", str(e))
+            results.append((goal, None, str(e)))
+            return True
+        self.host.status("done", done or ", ".join(did)[:120], ok=not self.doubt, ms=round((time.monotonic() - t) * 1000), step=1, of=1)
+        results.append((goal, Action("task", "Reworded", {"steps": did}), done))
+        return True
 
     def _quiet_refresh(self):
         try:
@@ -145,7 +201,7 @@ class Agent:
 
     def resolve(self, step, first=True):
         if POWER.match(step):
-            raise Unclear("I don't shut down or restart the Mac. Use the Apple menu")
+            raise Refused("I don't shut down or restart the Mac. Use the Apple menu")
         if self.numbers:
             n = hands.spoken_number(step)
             if n is not None:
@@ -162,6 +218,13 @@ class Agent:
             action = self._by_hand(step, *said)
             if action:
                 return action
+        if BROWSER.match(step):
+            return self._open(step, "open_app")
+        named = self._plainly_named(step)
+        if named:
+            return named
+        if re.match(r"type\b" if first else r"(?:type|write)\b", step, re.I):
+            return self._type_text(step)
         if self.searched and parse.FOUND.match(step):
             step = f"click the first {'video' if self.searched == 'youtube' else 'result'}"
         inside = parse.IN_SITE.match(step)
@@ -174,6 +237,8 @@ class Agent:
         self._ahead = self._prefetch() if parse.CLICK.match(step) else None
         ranked = list(self.intent(step).items())
         problem = None
+        if self.assist and first and ranked[0][0] in self.LOOSE and len(step.split()) > self.LONG:
+            raise Unclear(f"I'm not sure what you meant by “{step}”")
         for name, p in ranked[:3]:
             if p < 0.05 or (problem is None and p < SURE and name != "none"):
                 break
@@ -190,6 +255,10 @@ class Agent:
         if problem is None and chance.get("task", 0) >= 0.15 and chance["task"] > chance.get("none", 0):
             return self._task(step)
         raise problem or Unclear(f"I'm not sure what you meant by “{step}”")
+
+    # Laya picks these by a word or two, which in a long sentence is often the wrong word.
+    LOOSE = {"shortcut", "scroll"}
+    LONG = 4
 
     def _simple(self, kind, value, /, **extra):
         words = {
@@ -227,7 +296,19 @@ class Agent:
             raise Unclear(f"I can't find “{heard}”")
         return best[1], best[2], None
 
+    def _plainly_named(self, step):
+        """ "Open Safari", "switch over to Notes": with the exact name of an app there is nothing to decide."""
+        m = re.match(r"^(?:open(?: up)?|launch|start(?: up)?|switch(?: over| back)? to|go(?: back)? to|bring up|pull up|bring)\s+(?:the )?(.+?)(?: app)?(?: to the front| up)?$", step, re.I)
+        app = m and next((a for a in self.apps if a["name"].lower() == m.group(1).lower()), None)
+        if not app or m.group(1).lower() in self.folders or m.group(1).lower() in facts.SITES or m.group(1).lower() in (p.lower() for p in self.projects):
+            return None
+        return Action("open_app", f"Opened {app['name']}", {"id": app["id"]})
+
     def _open(self, step, prefer):
+        if BROWSER.match(step):
+            app = next((a for a in self.apps if a.get("browser") == "default"), None)
+            if app:
+                return Action("open_app", f"Opened {app['name']}", {"id": app["id"]})
         kind, name, url = self._named(step, prefer)
         if kind == "open_app":
             app = next(a for a in self.apps if a["name"] == name)
@@ -265,6 +346,8 @@ class Agent:
 
     def _web_search(self, step):
         query = parse.target_search(step)
+        if not parse.ASKING.search(step):
+            raise Unclear(f"I'm not sure what you meant by “{step}”")
         if not query:
             raise Unclear("Search for what?")
         return Action("open_url", f"Searched for {query}", {"url": facts.search_url(query)})
@@ -276,6 +359,8 @@ class Agent:
         return self._simple(kind, value)
 
     def _window(self, step):
+        if not re.search(r"\b(?:windows?|half|side|screen|snap|dock|tile|put|move|corner|it|this|maxi\w+|mini\w+|fill|bigger|smaller|cent(?:er|re)\w*|wider|narrower|taller|shorter|hide|display|monitor|size|shrink|enlarge|expand)\b", step, re.I):
+            raise Unclear(f"I'm not sure what you meant by “{step}”")
         return self._table("window", parse.WINDOW, step)
 
     def _system(self, step):
@@ -301,14 +386,14 @@ class Agent:
             return self._task(step)  # "start a new note that says buy milk" is not itself the text
         text = parse.target_type(step)
         if not text:
-            raise Unclear("Type what?")
+            raise Refused("Type what?")
         return Action("type_text", "Typed it", {"text": text})
 
     def _numbered(self, n, step):
         if self.numbers == "grid":
             return Action("overlay", "Say another number, or “click”", {"show": "grid", "cell": n})
         if not 1 <= n <= len(self.numbers):
-            raise Unclear(f"There's no number {n}")
+            raise Refused(f"There's no number {n}")
         return Action("press", f"Clicked {n}", {"id": self.numbers[n - 1]})
 
     def _by_hand(self, step, call, args, label):
@@ -332,7 +417,7 @@ class Agent:
                 words = args.pop(k)
                 if n[k] is not None:
                     if not 1 <= n[k] <= len(self.numbers):
-                        raise Unclear(f"There's no number {n[k]}")
+                        raise Refused(f"There's no number {n[k]}")
                     args["id" if call == "pointer" else k] = self.numbers[n[k] - 1]
                 elif not (call == "drag" and k == "source" and hands.HERE.match(words)):
                     args["id" if call == "pointer" else k] = self._find(step, parse.target_click("click " + words), items)["id"]
@@ -340,10 +425,10 @@ class Agent:
 
     def _find(self, step, heard, items):
         if not items:
-            raise Unclear("I can't read any controls in this window")
+            raise Refused("I can't read any controls in this window")
         item = self.choose(step, heard, items)
         if not item:
-            raise Unclear(f"I can't see “{heard}” on screen")
+            raise Refused(f"I can't see “{heard}” on screen")
         return item
 
     def _click(self, step):
@@ -395,7 +480,7 @@ class Agent:
         results = [e for e in pool if e["role"] == "link" and self.RESULT.search(e["label"])]
         if self.searched == "google" or (results and kind in ("result", "link", "one")):
             if any(e["role"] == "text" and self.AD.match(e["label"]) for e in items):
-                raise Unclear("Some of these are ads. Say the name of the one you want, or “show numbers”")
+                raise Refused("Some of these are ads. Say the name of the one you want, or “show numbers”")
             pool = results
         elif kind == "video":
             pool = [e for e in pool if e["role"] == "link" and self.LENGTH.search(e["label"])]
@@ -431,7 +516,7 @@ class Agent:
 
     def _git(self, step):
         """Laya was trained to tell these apart, so they are recognised and declined, not mistaken for something else."""
-        raise Unclear("I only control your Mac. I don't run Git or review pull requests")
+        raise Refused("I only control your Mac. I don't run Git or review pull requests")
 
     _review_pr = _git
 
@@ -441,19 +526,25 @@ class Agent:
     # Doing
 
     def perform(self, action, step):
-        kind, a = action.kind, action.args
+        kind, a, self.doubt = action.kind, action.args, False
         if kind == "task":
             return self.plan(a["goal"])
         if kind == "open_project":
             self.host.call("open_path", timeout=15, **a)
             return None
+        if kind == "shortcut" and "address_bar" in a["name"]:
+            browsers = {x["id"]: x["browser"] for x in self.apps if x.get("browser")}
+            if browsers and self.host.call("frontmost")["id"] not in browsers:
+                self.host.call("open_app", timeout=15, id=next((i for i, b in browsers.items() if b == "default"), next(iter(browsers))))
         # Anything the host may have to ask about first gets as long as the question stays open.
         slow = {"drag": 75}.get(kind, 40) if kind in ("press", "pointer", "drag", "keys", "shortcut", "type_text") else 15
+        check = self._check(kind, a)
         out = self.host.call(kind, timeout=slow, **a)
+        problem = check and check(out)
         if kind == "overlay":
             self.numbers = [e["id"] for e in out] if a["show"] == "numbers" else "grid" if a["show"] == "grid" else None
             if self.numbers == []:
-                raise Unclear("I can't find anything to number here")
+                raise Refused("I can't find anything to number here")
         elif kind in ("press", "pointer", "drag", "open_app", "open_url", "open_path", "quit_app") and a.get("action") != "hover":
             self.numbers = None
         if kind not in ("scroll", "window"):
@@ -463,47 +554,218 @@ class Agent:
             for app in self.apps:
                 if app["id"] == a["id"]:
                     app["running"] = kind == "open_app"
+        return problem
+
+    # Checking. A call that went through only shows that the keys or clicks were sent, not that anything came of them.
+
+    # Shortcuts that always change something one can see. The rest (copy, save) leave no trace to check.
+    VISIBLE = {"new_tab", "close_tab", "reopen_tab", "next_tab", "previous_tab", "new_window", "back", "paste", "delete", "delete_word", "delete_line", "zoom_in", "zoom_out", "new_folder", "folder_up"}
+    EDITABLE = {"AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"}
+
+    def _look(self, **how):
+        try:
+            seen = self.host.call("look", timeout=4, **how)
+        except HostError:
+            return None
+        return seen if isinstance(seen, dict) else None
+
+    def _changed(self, before, parts, longest, **how):
+        """Looks again until one of `parts` differs from before. False when the time runs out."""
+        end = time.monotonic() + longest
+        while True:
+            now = self._look(**how)
+            if now is None or any(now.get(p) != before.get(p) for p in parts):
+                return True  # changed, or impossible to tell
+            if time.monotonic() >= end:
+                return False
+            if self.cancelled.wait(0.04):
+                return True  # stopped, so there is nothing to report
+
+    def _check(self, kind, a):
+        """Looks at the screen before an action. Returns a function that looks again afterwards: it raises when the action
+        clearly failed, and returns a remark, with `doubt` set, when there is simply no sign of it."""
+        everything = ("app", "windows", "title", "frame", "focus", "value", "moved")
+        name = a.get("name") or a.get("action")
+
+        def doubt(text):
+            self.doubt = True
+            return text
+
+        if kind == "scroll":
+
+            def scrolled(before):
+                if isinstance(before, dict) and before.get("marked") and not self._changed({"moved": False}, ("moved",), 0.7):
+                    return doubt("Nothing moved. It's already at the end, or this part doesn't scroll")
+
+            return scrolled
+        if kind == "type_text":
+            before = self._look()
+            if not before or not before.get("app"):
+                return None
+
+            def typed(_):
+                if before.get("role") in self.EDITABLE and "value" in before:
+                    if not self._changed(before, ("value", "app", "focus"), 0.8):
+                        return doubt("I typed it, but I can't see the text")  # some editors don't show theirs to other apps
+                elif before.get("role") in ("AXWebArea", "AXWindow", "AXButton", "AXLink"):
+                    return doubt("I typed it, but no text field is selected. Click into one first")
+
+            return typed
+        if (kind == "shortcut" and name in self.VISIBLE) or (kind == "window" and name in ("close", "next")):
+            tabs = {"tabs": True} if "tab" in name else {}
+            before = self._look(mark=True, **tabs)
+            if not before or not before.get("app"):
+                return None
+            if tabs and not before.get("tabs"):
+                return None  # the tab bar can't be read, and one empty tab looks like another
+            zoom = kind == "shortcut" and name.startswith("zoom")
+            return lambda _: None if self._changed(before, (*everything, "tabs"), 0.7 if zoom else 1.0, **tabs) else doubt("I did that, but nothing changed on screen")
+        if kind == "press" or (kind == "pointer" and name in ("click", "double") and "id" in a):
+            before = self._look(deep=True, fresh=False, mark=True)
+            if not before or not before.get("app"):
+                return None
+
+            def pressed(_):
+                # The quick look first; reading every control takes longer.
+                if self._changed(before, everything, 0.35) or self._changed(before, ("deep", *everything), 1.0, deep=True):
+                    return None
+                return doubt("I clicked it, but nothing changed on screen")
+
+            return pressed
+        if kind == "open_app":
+
+            def opened(_):
+                now = self._look()
+                if now and now.get("app") != a["id"]:
+                    raise Refused("It's opening, but it hasn't come to the front yet")
+
+            return opened
+        if kind == "quit_app":
+
+            def gone(_):
+                if self._look(id=a["id"]) and not self._changed({"running": True}, ("running",), 2.0, id=a["id"]):
+                    return doubt("I asked it to quit, but it's still open. It may be asking about unsaved work")
+
+            return gone
         return None
 
-    PLANNER = (
-        "Split the user's goal into short spoken commands for a Mac. Write every step like one of these examples: 'open Safari', "
-        "'go to github.com', 'search for pasta recipes', 'click Sign in', 'type hello', 'press enter', 'scroll down', 'new tab'. "
-        "Only when the user says project: 'open the website project'. At most 8 steps, in order, using the user's own words and "
-        "adding nothing they didn't ask for. If it is not something done on a computer, return no steps."
+    REWORD = (
+        "You turn what someone said to their Mac into commands. Speech recognition may have misheard a word. Answer with the fewest steps that do it, each in exactly one of these forms:\n"
+        "open <app> | open the <name> folder | open the <name> project (only if they say project) | open browser | quit <app> | go to <website> | search for <words> | search youtube for <words> (only if they want a video) | "
+        "new tab | close tab | reopen tab | next tab | previous tab | tab 3 | go to the address bar | clear the address bar | go back | go forward | refresh | "
+        "click <name of a button or link> | type <words> | press enter | press escape | press delete | press command F | scroll down | scroll up | scroll to the top | scroll to the bottom | "
+        "select all | copy | paste | undo | save | volume 30 percent | volume up | volume down | mute | play music | next song | "
+        "maximize | minimize | close the window | put this window on the left | full screen | switch app | show all windows | show the desktop | dark mode | lock the screen | take a screenshot | zoom in | show numbers\n"
+        "Do only what was asked, and add nothing: no pressing enter unless they said so. A named app is opened with open <app>. If it is just talk, a question to a person, or something these commands can't do, answer with no steps.\n"
+        "Examples:\n"
+        "make the text on this page larger -> zoom in\n"
+        "I'd like to read the news on BBC -> go to bbc.com\n"
+        "get rid of what's in the address field and put cats there -> clear the address bar; type cats\n"
+        "I can't hear anything -> volume up\n"
+        "that's a bit loud -> volume down\n"
+        "return to where this article begins -> scroll to the top\n"
+        "I closed a tab by accident -> reopen tab\n"
+        "find a video about sourdough on youtube and play it -> search youtube for sourdough; click the first video\n"
+        "make a note saying buy milk -> open Notes; press command N; type buy milk\n"
+        "feed the cat -> no steps\n"
+        "the tab before this one -> previous tab\n"
+        "bring me back to where I was -> go back\n"
+        "I think she is coming on Friday -> no steps\n"
+        "Installed apps: {apps}"
     )
-    PLAN_KINDS = {"open_app", "open_path", "open_url", "open_project", "press", "type_text", "scroll", "shortcut", "window"}
+    PLAN_KINDS = {"keys", "open_app", "open_path", "open_url", "open_project", "press", "type_text", "scroll", "shortcut", "window"}
+
+    REWORD_KINDS = PLAN_KINDS | {"quit_app", "system", "media", "keys", "overlay"}
 
     def plan(self, goal):
         self.host.status("working", "Planning")
-        schema = {"type": "object", "properties": {"steps": {"type": "array", "maxItems": 8, "items": {"type": "string"}}}, "required": ["steps"], "additionalProperties": False}
-        import json
+        did = []
+        with closing(self._written(f"The user said: {goal}")) as found:
+            first = next(found, None)
+            if first is None:
+                raise Unclear("I couldn't break that down into steps I can do")
+            if self.cancelled.is_set():
+                return "Stopped"
+            return self._carry_out(chain([first], found), not COMMAND.match(goal), self.PLAN_KINDS, did) or "Finished: " + goal[:80]
 
+    def _instructions(self):
+        return self.REWORD.format(apps=", ".join(a["name"] for a in self.apps))
+
+    STEPS = {"type": "object", "properties": {"steps": {"type": "array", "maxItems": 8, "items": {"type": "string"}}}, "required": ["steps"], "additionalProperties": False}
+
+    def _written(self, said):
+        """Yields each step the writer proposes as soon as it has finished writing it."""
         # Only what the user said goes in: nothing on screen can add a step.
-        try:
-            steps = json.loads(self.engines.write(self.PLANNER, goal, 300, schema))["steps"][:8]
-        except (ValueError, KeyError):
-            steps = []
-        steps = parse.sites([parse.clean(s)[:150] for s in steps if isinstance(s, str) and parse.clean(s)], facts.SEARCHES)
-        if not steps:
-            raise Unclear("I couldn't break that down into steps I can do")
+        text, taken, held = "", 0, []
+        with closing(self.engines.write_stream(self._instructions(), said, 300, self.STEPS)) as pieces:
+            for piece in pieces:
+                text += piece
+                start = re.search(r'"steps"\s*:\s*\[', text)
+                if not start or '"' not in piece:
+                    continue
+                whole = re.findall(r'"(?:[^"\\]|\\.)*"', text[start.end() :])
+                for raw in whole[taken:8]:
+                    try:
+                        step = parse.clean(json.loads(raw))[:150]
+                    except ValueError:
+                        continue
+                    if not re.search(r"\w", step):
+                        continue
+                    if not re.search(r"you ?tube|video|watch|clip", said, re.I):
+                        step = re.sub(r"^search youtube for", "search for", step, flags=re.I)  # the model likes it too much
+                    held = parse.sites([*held, step], facts.SEARCHES)
+                    # "go to amazon" may turn into a search there, so it waits for the step after it.
+                    keep = 1 if parse.opens_site(held[-1], facts.SEARCHES) else 0
+                    yield from held[: len(held) - keep]
+                    held = held[len(held) - keep :]
+                taken = max(taken, len(whole))
+        yield from held
+
+    def _carry_out(self, steps, ask, kinds, did):
+        """Does the steps a model proposes, each as soon as it is there. Returns None when all are done, else what to say.
+
+        Harmless ones start at once. From the first that isn't, or the fourth, the rest is shown and asked about.
+        `did` collects the steps that were done.
+        """
+        steps, self.doubt, self.remark = iter(steps), False, None
+        for s in steps:
+            if self.cancelled.is_set():
+                return "Stopped"
+            if ask or len(did) >= 3 or not HARMLESS.match(s):
+                rest = [s, *steps]
+                if self.cancelled.is_set():
+                    return "Stopped"
+                if not self.host.call("confirm", timeout=60, text="Do this?\n" + "\n".join(f"{i + 1}. {x}" for i, x in enumerate(rest))):
+                    return "Okay, I won't" if not did else "Okay, I stopped there"
+                return self._carry_on(rest, kinds, did)
+            self._one(s, kinds, did)
+        return self._finished()
+
+    def _carry_on(self, steps, kinds, did):
+        for s in steps:
+            if self.cancelled.is_set():
+                return "Stopped"
+            self._one(s, kinds, did)
+        return self._finished()
+
+    def _finished(self):
+        self.doubt = bool(self.remark)
+        return "Stopped" if self.cancelled.is_set() else self.remark
+
+    def _one(self, step, kinds, did):
+        self.host.status("working", step, step=len(did) + 1)
+        action = self.resolve_planned(step, kinds)
         if self.cancelled.is_set():
-            return "Stopped"
-        if not self.host.call("confirm", timeout=60, text="Do this?\n" + "\n".join(f"{i + 1}. {s}" for i, s in enumerate(steps))):
-            return "Okay, I won't"
-        for i, s in enumerate(steps):
-            if self.cancelled.is_set():
-                return "Stopped"
-            self.host.status("working", s, step=i + 1, of=len(steps))
-            action = self.resolve_planned(s)
-            if self.cancelled.is_set():
-                return "Stopped"
-            before = self.host.call("frontmost") if action.kind == "open_url" else None
-            self.perform(action, s)
-            if before:
-                self.arrive(before)
-            elif action.kind in ("press", "open_app"):
-                self.settle()
-        return "Finished: " + goal[:80]
+            return
+        before = self.host.call("frontmost") if action.kind == "open_url" else None
+        remark = self.perform(action, step)
+        did.append(step)
+        if self.doubt:
+            self.remark = f"“{step}”: {remark}"
+        if before:
+            self.arrive(before)
+        elif action.kind in ("press", "open_app"):
+            self.settle()
 
     def patiently(self, step):
         """Pages take a moment to show the control a step names."""
@@ -514,9 +776,9 @@ class Agent:
                 if i == 3 or self.cancelled.wait(0.7):
                     raise
 
-    def resolve_planned(self, step):
+    def resolve_planned(self, step, kinds):
         action = self.patiently(step)
-        if action is None or action.kind not in self.PLAN_KINDS:
+        if action is None or action.kind not in kinds:
             raise Unclear(f"I can't do the step “{step}”")
         return action
 

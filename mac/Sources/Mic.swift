@@ -1,23 +1,25 @@
 import AVFoundation
 import CoreAudio // names of the transport types
 
-/// Records speech as 16 kHz mono. The microphone is only on while a key is held, a phrase is being
-/// taught, or hands-free listening is switched on. Audio stays in memory.
+/// Listens at 16 kHz mono for as long as the app runs and the Mac is unlocked, and cuts what it hears
+/// into phrases. Audio stays in memory, and everything but the phrase being spoken is dropped at once.
 final class Mic: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate {
     var onLevel: (Float) -> Void = { _ in }
-    var onPhrase: (Data) -> Void = { _ in } // hands-free only
+    var onPhrase: (Data, Date) -> Void = { _, _ in } // the sound, and when it began
+    var onSilence: () -> Void = {} // the microphone is on but gives nothing at all
     private var session: AVCaptureSession?
     private let control = DispatchQueue(label: "dev.layadive.mic.control"), audio = DispatchQueue(label: "dev.layadive.mic.audio", qos: .userInteractive)
-    private(set) var firstSound = 0 // ms from asking for the microphone to its first sample
-    private var began = Date()
     private var samples: [Int16] = []
     private let lock = NSLock()
-    private var handsFree = false
-    private(set) var loudest = 0 // of the last recording: a true zero means the system gave us silence
-    private(set) var source = "" // the microphone it came from
-    private var floor: Float = 0.004, speaking = 0, quiet = 0
+    private(set) var source = "" // the microphone it comes from
+    private var speaking = 0, recent: [Bool] = [], began = Date()
+    private var levels: [Float] = [], heard = 0, dead = true // `dead`: not one sample above zero yet
+    private var pending: [Int16] = [], peak: Float = 0
+    private static let frame = 640 // 40 ms
+    private static let pause = 12 // frames
+    private static let longest = 750 // 30 s
 
-    func start(handsFree: Bool = false) throws {
+    func start() throws {
         stop()
         guard let device = Self.preferred(), let input = try? AVCaptureDeviceInput(device: device) else { throw Fail("No microphone found") }
         let s = AVCaptureSession(), out = AVCaptureAudioDataOutput()
@@ -28,10 +30,8 @@ final class Mic: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate {
         s.addInput(input)
         s.addOutput(out)
         source = device.localizedName
-        self.handsFree = handsFree
-        began = Date()
-        lock.lock(); samples = []; speaking = 0; quiet = 0; firstSound = 0; session = s; lock.unlock()
-        control.async { s.startRunning() } // takes a moment, and the key handler must not wait for it
+        lock.lock(); samples = []; speaking = 0; levels = []; pending = []; heard = 0; dead = true; session = s; lock.unlock()
+        control.async { s.startRunning() }
     }
 
     func captureOutput(_ output: AVCaptureOutput, didOutput buffer: CMSampleBuffer, from connection: AVCaptureConnection) {
@@ -39,8 +39,7 @@ final class Mic: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate {
         var new = [Int16](repeating: 0, count: CMBlockBufferGetDataLength(block) / 2)
         guard !new.isEmpty, CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: new.count * 2, destination: &new) == noErr else { return }
         lock.lock()
-        let current = session?.outputs.contains(output) == true // not a late buffer from a recording that has ended
-        if current, firstSound == 0 { firstSound = Int(Date().timeIntervalSince(began) * 1000) }
+        let current = session?.outputs.contains(output) == true // not a late buffer from before a restart
         lock.unlock()
         if current { take(new) }
     }
@@ -56,35 +55,63 @@ final class Mic: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate {
     }
 
     private func take(_ new: [Int16]) {
-        var energy: Float = 0
-        for s in new { energy += Float(s) * Float(s) }
-        let level: Float = (energy / Float(new.count)).squareRoot() / 32768
-        var phrase: Data?
+        var level: Float = 0, phrases: [(Data, Date)] = [], silent = false
         lock.lock()
-        samples += new
-        if samples.count > 16000 * 60 { samples.removeFirst(samples.count - 16000 * 60) }
-        if handsFree {
-            let loud = level > max(0.008, floor * 3.2)
-            if loud { speaking += new.count; quiet = 0 } else { quiet += new.count; floor = floor * 0.97 + level * 0.03 }
-            if speaking == 0, samples.count > 6400 { samples.removeFirst(samples.count - 6400) } // 0.4 s of lead-in
-            if speaking > 0, quiet > 8000 { // half a second of silence ends a phrase
-                if speaking > 4000 { phrase = Self.wav(samples) }
-                samples = []; speaking = 0; quiet = 0
-            }
+        heard += new.count
+        if new.contains(where: { $0 != 0 }) { dead = false } else if dead, heard > 16000 * 4 { silent = true; dead = false }
+        pending += new
+        while pending.count >= Self.frame {
+            let f = Array(pending.prefix(Self.frame))
+            pending.removeFirst(Self.frame)
+            var energy: Float = 0
+            for s in f { energy += Float(s) * Float(s) }
+            level = (energy / Float(f.count)).squareRoot() / 32768
+            if let phrase = add(f, level) { phrases.append((phrase, began)) }
         }
         lock.unlock()
-        DispatchQueue.main.async { self.onLevel(level); if let phrase { self.onPhrase(phrase) } }
+        DispatchQueue.main.async {
+            if level > 0 { self.onLevel(level) }
+            for (wav, start) in phrases { self.onPhrase(wav, start) }
+            if silent { self.onSilence() }
+        }
     }
 
-    /// Stops and returns what was recorded, or nil if it was too short to be speech.
-    @discardableResult
-    func stop() -> Data? {
+    /// Takes 40 ms of sound, and returns a phrase when this ends one. The numbers were tuned on recorded levels:
+    /// quiet and loud speakers, a fan, steady music and speech with short gaps.
+    private func add(_ f: [Int16], _ level: Float) -> Data? {
+        // The room is the quietest fifth of a second in the last six. Speech has gaps, so it doesn't raise this; steady music does.
+        levels.append(level)
+        if levels.count > 150 { levels.removeFirst(levels.count - 150) }
+        var room = Float.infinity
+        for i in stride(from: 0, through: levels.count - 5, by: 5) { room = min(room, levels[i..<i + 5].reduce(0, +) / 5) }
+        var cut = max(0.0025, (room.isFinite ? room : 0) * 3)
+        if speaking > 0 { cut = max(cut * 0.8, peak * 0.15) } // a phrase also ends when it gets far quieter than it was
+        samples += f
+        let loud = level > cut
+        if loud {
+            if speaking == 0 { began = Date(); peak = 0; recent = [] }
+            speaking += 1
+            peak = max(peak, level)
+        }
+        guard speaking > 0 else { return lead() }
+        recent.append(loud)
+        // Half a second of quiet ends it. A click or a creak in there doesn't count as speech.
+        guard recent.count >= Self.pause, recent.suffix(Self.pause).filter({ $0 }).count <= 2 || recent.count > Self.longest else { return nil }
+        defer { speaking = 0; _ = lead() }
+        return speaking > 3 ? Self.wav(samples) : nil
+    }
+
+    /// Keeps the last 0.4 s, so the first sound of a word isn't cut off.
+    private func lead() -> Data? {
+        if samples.count > 6400 { samples.removeFirst(samples.count - 6400) }
+        return nil
+    }
+
+    func stop() {
         lock.lock()
-        defer { samples = []; lock.unlock() }
         if let s = session { control.async { s.stopRunning() } }
-        session = nil
-        if !samples.isEmpty { loudest = samples.reduce(0) { max($0, abs(Int($1))) } }
-        return samples.count > 4000 ? Self.wav(samples) : nil
+        session = nil; samples = []; pending = []; speaking = 0
+        lock.unlock()
     }
 
     static func wav(_ s: [Int16]) -> Data {

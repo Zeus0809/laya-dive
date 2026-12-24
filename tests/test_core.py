@@ -9,6 +9,7 @@ from fakes import FakeEngines, FakeHost  # noqa: E402
 from layadive import facts, hands, match, parse, peer  # noqa: E402
 from layadive.agent import Agent  # noqa: E402
 from layadive.host import CALLS, Host, HostError  # noqa: E402
+from layadive.phrases import Phrases, Unusable  # noqa: E402
 from layadive.voice import Voice  # noqa: E402
 
 
@@ -341,7 +342,8 @@ class WrongVoice(unittest.TestCase):
     def heard(self, voice):
         a = agent({"open safari": "open_app"}, text="open safari")
         a.voice = voice
-        return a.hear(b"")
+        text, owner = a.listen(b"")
+        return text if owner else None
 
     def test_gate(self):
         v = mock.Mock(enrolled=True, last=0.0)
@@ -351,6 +353,284 @@ class WrongVoice(unittest.TestCase):
         self.assertIsNone(self.heard(v))
         v.allows.side_effect = RuntimeError("broken")
         self.assertIsNone(self.heard(v))
+
+    def test_optional(self):
+        v = Voice("none", None)
+        self.assertFalse(v.checking)  # nothing taught
+        v.profile, v.threshold = [1.0, 0.0], 0.55
+        self.assertTrue(v.checking)  # on until the host says otherwise
+        with mock.patch.object(v, "embed", return_value=[0.1, 0.99]):
+            self.assertIsNone(self.heard(v))
+            v.wanted = False
+            self.assertEqual(self.heard(v), "open safari")
+
+    def test_an_older_strict_profile_is_relaxed(self):
+        v = Voice("none", None)
+        v.profile, v.threshold = [1.0, 0.0], 0.55
+        for score, want in ((0.45, True), (0.35, False)):
+            with mock.patch.object(v, "embed", return_value=[score, 0.0]):
+                self.assertEqual(v.allows(b""), want, score)
+
+
+class Screen(FakeHost):
+    """A Mac whose screen changes only when `works`."""
+
+    def __init__(self, works=True, **first):
+        super().__init__()
+        self.works, self.now = works, {"app": "id.Safari", "windows": 1, "title": "a", "frame": "f", "focus": "1", "role": "AXTextField", "value": "0", "moved": False, "tabs": "2 0", "deep": "0", "running": True, **first}
+
+    def call(self, name, /, timeout=0, **args):
+        out = super().call(name, timeout, **args)
+        if name == "look":
+            return dict(self.now)
+        if name == "scroll":
+            out = {"marked": 3}
+        if name in ("scroll", "type_text", "shortcut", "press", "quit_app", "open_app") and self.works:
+            self.now.update({"moved": True, "value": "1", "title": "b", "deep": "1", "running": name != "quit_app"})
+            if name == "open_app":
+                self.now["app"] = args["id"]
+        return out
+
+
+class Checking(unittest.TestCase):
+    """Sent is not the same as done."""
+
+    def said(self, text, laya=None, **screen):
+        a = agent({text: laya} if laya else {})
+        a.host, a.host.apps = Screen(**screen), a.apps
+        a.run(text)
+        return a, [(state, extra.get("ok"), words) for state, words, extra in a.host.statuses if state in ("done", "error")][-1]
+
+    def test_what_worked_is_done(self):
+        for text, laya in (("scroll down", None), ("type hello", None), ("new tab", None), ("open Notes", None), ("quit telegram", "quit_app")):
+            self.assertEqual(self.said(text, laya)[1][:2], ("done", True), text)
+
+    def test_what_left_no_trace_is_not_reported_as_done(self):
+        for text, laya, want in (("scroll down", None, ("done", False)), ("new tab", None, ("done", False)), ("quit telegram", "quit_app", ("done", False)), ("type hello", None, ("done", False)), ("open Notes", None, ("error", None))):
+            self.assertEqual(self.said(text, laya, works=False)[1][:2], want, text)
+
+    def test_no_warning_when_tabs_cannot_be_counted(self):
+        self.assertEqual(self.said("new tab", works=False, tabs="")[1][:2], ("done", True))
+
+    def test_nothing_is_sent_twice(self):
+        for text in ("scroll down", "type hello", "new tab"):
+            self.assertEqual(len(self.said(text, works=False)[0].host.acted), 1, text)
+
+    def test_no_text_field(self):
+        self.assertIn("no text field", self.said("type hello", role="AXWebArea")[1][2])
+
+    def test_a_later_step_does_not_follow_a_failure(self):
+        a, _ = self.said("open Notes and type hello", works=False)
+        self.assertEqual([c[0] for c in a.host.acted], ["open_app"])
+
+    def test_closed_at_the_last_moment(self):
+        a = agent()
+        a.run("scroll down", still=lambda: False)
+        self.assertEqual(a.host.acted, [])
+
+    def test_a_host_that_cannot_look(self):
+        a = agent()
+        a.run("scroll down")
+        self.assertTrue(a.host.statuses[-1][2]["ok"])
+
+
+class AsItIsWritten(unittest.TestCase):
+    def writing(self, steps, confirm=True, text="make things better", laya="shortcut"):
+        """Notes what had been done by the time each step was written."""
+        a = agent({text: laya, "open Notes": "open_app", "search for cheap flights": "web_search"})
+        a.host.confirm, a.settle, a.arrive, seen = confirm, lambda *x: None, lambda *x: None, []
+
+        def stream(*_, **__):
+            yield '{"steps": ['
+            for i, x in enumerate(steps):
+                seen.append(len(a.host.acted))
+                yield ("," if i else "") + json.dumps(x)[:3]
+                yield json.dumps(x)[3:]
+            yield "]}"
+
+        a.engines.write_stream = stream
+        a.run(text)
+        return a, seen
+
+    def test_starts_before_the_rest_is_written(self):
+        a, seen = self.writing(["new tab", "zoom in", "scroll down"])
+        self.assertEqual(seen, [0, 1, 2])
+        self.assertEqual(len(a.host.acted), 3)
+        self.assertFalse(any(c[0] == "confirm" for c in a.host.calls))
+
+    def test_the_rest_waits_for_a_yes(self):
+        steps = ["new tab", "zoom in", "press enter", "close tab"]
+        a, _ = self.writing(steps, confirm=False)
+        self.assertEqual([c[1]["name"] for c in a.host.acted], ["new_tab", "zoom_in"])
+        self.assertEqual(next(c[1]["text"] for c in a.host.calls if c[0] == "confirm"), "Do this?\n1. press enter\n2. close tab")
+        self.assertEqual(len(self.writing(steps)[0].host.acted), 4)
+
+    def test_a_fourth_step_asks(self):
+        a, _ = self.writing(["scroll down", "scroll up", "zoom in", "zoom out"], confirm=False)
+        self.assertEqual(len(a.host.acted), 3)
+
+    def test_talk_does_nothing_before_a_yes(self):
+        a, _ = self.writing(["open browser", "scroll down"], confirm=False, text="she closed the window", laya="none")
+        self.assertEqual(a.host.acted, [])
+
+    def test_youtube_only_when_it_was_said(self):
+        for text, site in (("look up cheap flights", None), ("find me a video of cheap flights", "youtube")):
+            a, _ = self.writing(["search youtube for cheap flights"], text=text)
+            self.assertEqual(a.host.acted[0][1]["url"], facts.search_url("cheap flights", site) if site else facts.search_url("cheap flights"))
+
+    def test_stopping_also_stops_what_is_not_written_yet(self):
+        a = agent({"make things better": "shortcut"})
+        a.settle = a.arrive = lambda *x: None
+
+        def stream(*_, **__):
+            yield '{"steps": ["new tab",'
+            a.cancelled.set()  # the closing phrase, or Escape
+            yield '"zoom in","close tab"]}'
+
+        a.engines.write_stream = stream
+        a.run("make things better")
+        self.assertEqual([c[1]["name"] for c in a.host.acted], ["new_tab"])
+        self.assertFalse(any(c[0] == "confirm" for c in a.host.calls))
+
+    def test_a_site_waits_for_its_search(self):
+        a, _ = self.writing(["go to youtube", "search for pianos"])
+        self.assertEqual([c[1]["url"] for c in a.host.acted], [facts.search_url("pianos", "youtube")])
+
+
+class FirstRealSession(unittest.TestCase):
+    """What was said in the first test with a real voice, and went wrong."""
+
+    def test_tabs_and_the_address_bar(self):
+        for said, name in (
+            ("Switch to a tab left", "previous_tab"), ("Go to the tab that's left from the current tab", "previous_tab"), ("the right tab", "next_tab"), ("go one tab to the right", "next_tab"),
+            ("Go to tab 1", "tab_1"), ("switch to the third tab", "tab_3"), ("go to tab two", "tab_2"), ("Clear the search bar", "clear_address_bar"),
+            ("Clear the browser's search bar", "clear_address_bar"), ("Focus on the search bar", "address_bar"), ("The browser's search bar", "address_bar"), ("Focus on the URL line", "address_bar"),
+            ("A swipe left", "next_space"), ("Click out", "escape"),
+        ):  # fmt: skip
+            got = hands.read(said)
+            self.assertEqual((got and got[0], got and got[1]["name"]), ("shortcut", name), said)
+
+    def test_these_stay_what_they_were(self):
+        for said in ("close the tab", "click the first tab", "click the left button", "put this window on the left", "search for the left tab", "open tableau", "close the left tab", "tab"):
+            got = hands.read(said)
+            self.assertFalse(got and got[0] == "shortcut" and "tab" in got[1]["name"], said)
+
+    def test_a_wrong_guess_does_not_scroll(self):
+        a = agent({"Go to the tabular view": "scroll"})
+        a.run("Go to the tabular view")
+        self.assertEqual(a.host.acted, [])
+
+    def test_halves(self):
+        for text in ("Type in...", "Type in", "Clear.", "Focus.", "Search for", "Open the...", "Click on"):
+            self.assertTrue(parse.HALF.match(parse.clean(text)), text)
+        for text in ("Click.", "Close tab", "Scroll down", "Type in Christmas", "Paste", "Undo"):
+            self.assertFalse(parse.HALF.match(parse.clean(text)), text)
+        for first, then, want in (
+            ("Type in...", "Christmas.", "Type in Christmas."), ("Clear.", "The browser's search bar.", "Clear The browser's search bar."), ("Focus.", "On the URL line.", "Focus On the URL line."),
+            ("Open the...", "Scroll down.", None), ("Search for", "never mind", None), ("Type in", "close the door", "Type in close the door"),
+        ):  # fmt: skip
+            self.assertEqual(parse.joined(first, then), want)
+
+    def test_the_language_model_steps_in(self):
+        """It may reword what the quick path didn't get. Anything clicked, or guessed from talk, asks first."""
+        for said, laya, steps, confirm, acted, asked in (
+            ("make the letters bigger", "none", ["zoom in"], True, [("shortcut", {"name": "zoom_in", "times": 1})], False),
+            ("make the letters bigger", "none", ["zoom in"], False, [("shortcut", {"name": "zoom_in", "times": 1})], False),
+            ("open the thing with the learn more", "shortcut", ["click Learn more"], False, [], True),
+            ("she closed the window", "none", ["close the window"], False, [], True),
+            ("it was raining all day", "none", ["open browser"], True, [], False),
+            ("shut down the computer", "none", ["quit Safari"], True, [], False),
+        ):
+            a = agent({said: laya}, written=json.dumps({"steps": steps}))
+            a.host.confirm = confirm
+            a.settle = lambda *x: None
+            a.run(said)
+            did = [(n, {k: v for k, v in x.items()}) for n, x in a.host.acted]
+            self.assertEqual([n for n, _ in did], [n for n, _ in acted], said)
+            self.assertEqual(any(c[0] == "confirm" for c in a.host.calls), asked, said)
+
+    def test_names(self):
+        self.assertEqual(parse.clean("Open chat, UPT."), "Open chat gpt.")
+        a = agent()
+        next(x for x in a.apps if x["name"] == "Google Chrome")["browser"] = "default"
+        for said in ("Open Browser", "open the browser", "open my web browser"):
+            a.run(said)
+            self.assertEqual(a.host.acted[-1], ("open_app", {"id": "id.Google Chrome"}), said)
+        b = agent({"Open Chrome browser": "open_app", "Close Chrome browser": "quit_app"})
+        b.run("Open Chrome browser.")
+        b.run("Close Chrome browser.")
+        self.assertEqual(b.host.acted, [("open_app", {"id": "id.Google Chrome"}), ("quit_app", {"id": "id.Google Chrome"})])
+
+    def test_typing_into_a_place(self):
+        for said, want in (
+            ("Type pancakes in the search bar in the browser.", ["go to the search bar", "Type pancakes"]), ("type in black holes into the address bar", ["go to the address bar", "type in black holes"]),
+            ("put hello in the message box", ["click the message box", "type hello"]), ("type meet me in the lobby", ["type meet me in the lobby"]), ("type in the search bar", ["type in the search bar"]),
+            ("fill in the address bar with example.org", ["go to the address bar", "type example.org"]), ("write good morning in the notes app", ["open notes", "write good morning"]),
+        ):  # fmt: skip
+            self.assertEqual(parse.steps(said), want, said)
+        a = agent()
+        self.assertEqual(a.engines.asked, [])
+        for x in a.apps:
+            x["browser"] = {"Google Chrome": "default"}.get(x["name"], "")
+        a.run("Type pancakes in the search bar in the browser")
+        self.assertEqual(a.host.acted, [("open_app", {"id": "id.Google Chrome"}), ("shortcut", {"name": "address_bar", "times": 1}), ("type_text", {"text": "pancakes"})])
+
+
+class TwoPhrases(unittest.TestCase):
+    def taught(self, wake="Hey, Laya.", close="That's all, Laya."):
+        p = Phrases(FakeHost())
+        for kind, said in (("wake", wake), ("close", close)):
+            p.begin(kind)
+            self.assertEqual([p.take(kind, [said]) for _ in range(3)], [2, 1, 0])
+        return p
+
+    def test_nothing_works_until_both_are_taught(self):
+        p = Phrases(FakeHost())
+        self.assertEqual(p.missing, ["wake", "close"])
+        self.assertIsNone(p.wakes("hey laya"))
+        self.assertFalse(p.closes("that's all laya"))
+        self.assertEqual(self.taught().missing, [])
+
+    def test_wakes(self):
+        p = self.taught()
+        for said, rest in (("Hey Laya!", ""), ("hey, Leia", ""), ("Hey Laya, open Safari.", "open Safari"), ("Um, hey Laya. Scroll down", "Scroll down")):
+            self.assertEqual(p.wakes(said), rest, said)
+        for said in ("", "hey", "Laya", "hey you", "open Safari", "hey later we can go", "I said hey Laya to her", "Thank you."):
+            self.assertIsNone(p.wakes(said), said)
+
+    def test_closes_only_as_the_whole_sentence(self):
+        p = self.taught()
+        for said in ("That's all, Laya.", "thats all Leia", "Okay, that's all Laya", "That's all, Laya. Thanks."):
+            self.assertTrue(p.closes(said), said)
+        for said in ("that's all", "that's all I wanted to say to Laya", "hey laya", "type that's all laya", ""):
+            self.assertFalse(p.closes(said), said)
+
+    def test_refuses_phrases_that_would_misfire(self):
+        p = self.taught()
+        for kind, said in (("wake", "Computer"), ("wake", "go on"), ("wake", "open Safari"), ("wake", "one two three four five six seven"), ("wake", ""),
+                           ("wake", "that's all Laya"), ("close", "hey Laya"), ("close", "hey Laya stop")):  # fmt: skip
+            p.begin(kind)
+            with self.assertRaises(Unusable, msg=said):
+                p.take(kind, [said])
+
+    def test_recordings_must_agree(self):
+        p = Phrases(FakeHost())
+        p.begin("wake")
+        self.assertEqual(p.take("wake", ["dog barking outside"]), 2)
+        with self.assertRaises(Unusable):
+            p.take("wake", ["good morning laya"])
+        self.assertEqual([p.take("wake", [x]) for x in ("good morning Leia", "good morning laya")], [1, 0])
+
+    def test_kept_between_launches_and_only_if_saved(self):
+        p = self.taught()
+        again = Phrases(p.vault)
+        again.load()
+        self.assertEqual((again.missing, again.wakes("hey laya")), ([], ""))
+        with mock.patch.object(p.vault, "call", side_effect=HostError("not teaching")):
+            p.begin("wake")
+            with self.assertRaises(HostError):
+                [p.take("wake", ["good morning computer"]) for _ in range(3)]
+        self.assertEqual(p.name("wake"), "Hey, Laya")
 
 
 class Protocol(unittest.TestCase):
