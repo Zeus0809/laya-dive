@@ -4,9 +4,11 @@ A platform is a *host* program that starts this core as a child process and spea
 its stdin and stdout. `mac/` is the macOS host. A Windows host only has to implement CALLS; nothing
 in the core changes. There is no network port or socket: only the parent process can talk to us.
 
-Host -> core   {"event": "speech", "wav": <base64 16 kHz mono WAV>, "final": true}
+Host -> core   {"event": "speech", "wav": <base64 16 kHz mono WAV>, "n": 12}   one phrase, whatever was said; n is echoed with a yes
+               {"event": "phrase", "kind": "wake" | "close", "wav": ..., "restart": true}   a recording of one of the two phrases
+               {"event": "sleep"}                            stop taking commands, as when the screen locks
                {"event": "text", "text": "open safari"}      development builds only
-               {"event": "cancel"} | {"event": "answer", "ok": true} | {"event": "enroll", ...}
+               {"event": "cancel"} | {"event": "confirming", "on": true} | {"event": "enroll", "wavs": [...]}
                {"event": "voice_check", "on": false}         obey any voice; on until the host says this
                {"reply": 7, "result": ...} | {"reply": 7, "error": "..."}
 Core -> host   {"id": 7, "call": "open_app", "args": {"id": "com.apple.Safari"}}
@@ -22,7 +24,7 @@ import threading
 # and has no call that runs a shell command or a script. It decides by itself what is off limits and what
 # needs a yes from the user first, whoever asks.
 CALLS = {
-    "list_apps": "-> [{name, id, running}]",
+    "list_apps": "-> [{name, id, running, browser}]; browser: 'default', 'yes' or ''",
     "frontmost": "-> {name, id, title}",
     "open_app": "id",
     "quit_app": "id; asks the app to quit, never forces it",
@@ -39,9 +41,11 @@ CALLS = {
     "overlay": "show: numbers (-> the numbered elements, in order), grid[, cell 1-9 to close in on], none",
     "menu": "name -> [{id, label, role}] of one menu in the menu bar",
     "select_text": "text, place: select before after; in the field being edited",
-    "scroll": "direction: up down left right top bottom[, amount]; 1 is a normal swipe",
+    "scroll": "direction: up down left right top bottom[, amount]; 1 is a normal swipe -> {marked}: how many things in the page `look` can check for having moved",
     "type_text": "text",
     "elements": "-> [{id, label, role}] of the front window",
+    "look": "[deep][, fresh][, mark][, tabs][, id] -> what is in front now, to compare with an earlier look: {app, windows, title, frame, role, focus, value, moved}; moved is whether what was marked by scroll or by mark=true has moved, null if nothing was; with deep also every "
+    "control (fresh=false: as of the last elements call), with tabs also how many tabs there are and which is in front, with an app's id also running",
     "press": "id from the last elements call; the host itself asks the user first if the label is risky",
     "confirm": "text -> bool; the host shows a question and waits for the user",
     "vault_get": "name -> text or null, from the system's protected storage",

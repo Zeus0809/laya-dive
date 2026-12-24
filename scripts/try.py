@@ -2,7 +2,10 @@
 
     python3 scripts/try.py "open calculator" "close calculator"
     python3 scripts/try.py "open notes" "?"             "?" lists what is in front afterwards
-    python3 scripts/try.py --say "open calculator"      speaks it with `say` and sends the audio
+    python3 scripts/try.py --say "hey laya" "open calculator" "that's all laya"     speaks each with `say` and sends the audio
+    python3 scripts/try.py menu:both                    starts recording both phrases (also menu:wake, menu:close, menu:voice)
+
+Spoken commands need the wake-up phrase first, as in real use. Typed ones don't.
 """
 
 import json
@@ -10,7 +13,6 @@ import os
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 from pathlib import Path
 
@@ -31,7 +33,7 @@ def send(message):
     os.close(fd)
 
 
-END = {"ready", "done", "error", "idle", "inspect"}
+END = {"ready", "done", "error", "idle", "inspect", "awake", "asleep", "phrase", "setup", "taught"}
 
 
 def main():
@@ -47,9 +49,9 @@ def main():
         elif text.startswith("voice:"):  # switch the `say` voice for what follows
             voice = text[6:]
             continue
-        elif text.startswith("aloud:"):  # holds the real talk key while the speakers say it
-            message = {"hold": 3.0}
-            threading.Timer(0.5, subprocess.run, [["say", "-v", voice, "-a", os.environ.get("SPEAKERS", "MacBook Pro Speakers"), text[6:]]]).start()
+        elif text.startswith("menu:"):
+            send({"menu": text[5:]})
+            continue
         elif text.startswith("answer:"):  # what to say to the next questions, in the current voice
             answer = text[7:]
             continue
@@ -63,7 +65,7 @@ def main():
         send(message)
         print(f"> {text}")
         steps, seen = None, 0
-        while time.monotonic() - start < 90:
+        while time.monotonic() - start < (6 if spoken else 90):
             line = log.readline()
             if not line:
                 time.sleep(0.005)
@@ -78,7 +80,7 @@ def main():
             if m["state"] == "asking" and answer:
                 time.sleep(0.3)
                 send({"wav": speak(answer, voice, "answer")})
-            if m["state"] in END or (m["state"] == "recorded" and m["text"].startswith("0 bytes")):
+            if m["state"] in END:
                 seen, steps = m.get("step", 1), m.get("of", 1)
                 if m["state"] != "done" or seen >= steps:
                     break

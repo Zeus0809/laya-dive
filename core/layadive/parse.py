@@ -24,6 +24,7 @@ MISHEARD = [
     (re.compile(r"^(?:quick(?!\s+(?:look|note|time|action|start|access|search|open|tip))|quid|quits|quite)\s+(?=\w)", re.I), "quit "),
     (re.compile(r"^(?:clothes|clause|closed)\s+(?=\w)", re.I), "close "),
     (re.compile(r"^(?:opened|opening|hoping)\s+(?=\w)", re.I), "open "),
+    (re.compile(r"^(open|launch|go to|visit|show me) chat\W*(?:gpt|gbt|upt|jpt|gtp|cpt|g p t)\b", re.I), r"\1 chat gpt"),
     # One movement said as two: "hold shift and click", "drag it and drop it on".
     (re.compile(r"\bhold(?: down)?(?: the)? (command|shift|option|control)(?: key)?(?: and|,) (?=(?:\w+[ -])?click)", re.I), r"\1 "),
     (re.compile(r"\bhold(?: down)?(?: the)? (command|shift|option|control)(?: key)?(?: and|,) (?:press|hit|tap) (?:the )?", re.I), r"press \1 "),
@@ -51,7 +52,28 @@ def steps(text):
         rest = rest[m.end() :]
     out = [clean(s) for s in out]
     out = [s if DICTATION.match(s) else s.rstrip(" .!?") for s in out]
-    return [s for s in out if s]
+    return [part for s in out if s for part in into(s)]
+
+
+INTO = re.compile(
+    r"^((?:type|write|enter|put|insert)\b(?: in\b)?.*?)\s+(?:in|into|in to|inside) (?:the )?((?:[\w']+ ){0,3}?(?:bar|field|box|line))((?: (?:in|of|on) (?:the |my )?(?:\w+ )?(?:browser|chrome|safari|page))?)[.!]?$", re.I
+)
+
+
+def into(step):
+    """ "Type pancakes in the search bar" is going there and then typing."""
+    m = re.match(r"^fill (?:in |out )?(?:the )?((?:[\w']+ ){0,3}?(?:bar|field|box|line)) with (.+)$", step, re.I)
+    if m:
+        return [*into(f"type x in the {m.group(1)}")[:1], "type " + m.group(2)]
+    m = re.match(r"^((?:type|write|put) .+) (?:in|into) (?:the |my )?([\w ]{2,30}?) app[.!]?$", step, re.I)
+    if m:
+        return [f"open {m.group(2)}", re.sub(r"^put", "type", m.group(1), flags=re.I)]
+    m = INTO.match(step)
+    if not m or not target_type(m.group(1) + " "):
+        return [step]
+    where = m.group(2)
+    bar = re.search(r"\b(?:address|url|location) \w+$|\bsearch (?:bar|line)$", where, re.I)
+    return [f"go to the {where}" if bar else f"click the {where}", m.group(1) if DICTATION.match(m.group(1)) else "type " + target_type(m.group(1))]
 
 
 OPEN = re.compile(
@@ -70,6 +92,7 @@ SEARCH = re.compile(
     r"(?: (?:the web|the internet|online|google|on google|on the web))?(?: for| about)?|i want to know|see what you can find about|what is|who is)\s+",
     re.I,
 )
+ASKING = re.compile(r"\b(?:search\w*|google|look|find|check|show|tell|know|what\w*|who\w*|how|when|where|why|which|is|are|does|do|can|weather|news|prices?|recipes?|information|online|web|internet)\b", re.I)
 SEARCH_TAIL = re.compile(r"\s+(?:on (?:google|the web|the internet)|online|in the browser)$", re.I)
 TYPE = re.compile(r"^(?:type(?: out| in)?|write(?: down| out)?|enter|dictate|insert|put(?: in)?|fill in|say)(?: the (?:words?|text|following))?[\s:,]+", re.I)
 CLICK = re.compile(r"^(?:click(?: on)?|press(?: on)?|tap(?: on)?|hit|select|choose|push|pick|tick|activate|use|check|go into|open|go to)\s+(?:the\s+|on\s+)?", re.I)
@@ -78,7 +101,7 @@ CLICK_ONLY = re.compile(r"^(?:click|tap)\b|^(?:press|hit|push)\b.*\b(?:button|li
 CLICK_TAIL = re.compile(r"\s+(?:button|link|icon|tab|menu item|checkbox|option|field|item)$", re.I)
 NOUN_TAIL = re.compile(
     r"\s+(?:apps?|applications?|folder|directory|website|web ?site|web ?page|page|project|repo(?:sitory)?|codebase|code|program|"
-    r"down|open|to the front|out of here|go away|anymore|in finder|in (?:the )?(?:browser|editor|chrome|safari|cursor)|in (?:vs|v s|visual studio) ?code|in code)$",
+    r"browser|down|open|to the front|out of here|go away|anymore|in finder|in (?:the )?(?:browser|editor|chrome|safari|cursor)|in (?:vs|v s|visual studio) ?code|in code)$",
     re.I,
 )
 
@@ -139,6 +162,11 @@ def sites(steps, names):
                 s = f"search {name(went.group(1))} for {what.group(1) or what.group(2)}"
         out.append(s)
     return out
+
+
+def opens_site(step, names):
+    """Could a search that follows belong inside this site? Then the two are one step."""
+    return any(re.match(rf"^(?:go to|open|visit|navigate to) (?:the )?{n.replace(' ', ' ?')}(?:\.com|\.org)?(?: website| site)?$", step, re.I) for n in (*names, "you tube", "git hub"))
 
 
 IN_SITE = re.compile(r"^search (.+?) for (.+)$")
@@ -233,19 +261,19 @@ MEDIA = _table(
     (r"play|pause|resume|stop|continue|unpause|start|music", "playpause"),
 )
 SCROLL = _table(
-    (r"\b(?:to|at)? ?(?:the )?(?:very )?top\b", "top"),
+    (r"\btop\b|\b(?:start|beginning)\b", "top"),
     (r"\bbottom\b|all the way down|\bend\b", "bottom"),
     (r"\bup\b|back up", "up"),
-    (r"", "down"),
+    (r"scroll|page|down|lower|further|farther|more|rest|below|see", "down"),
 )
 SHORTCUT = _table(
     (r"\bcopy", "copy"), (r"paste", "paste"), (r"\bcut\b", "cut"), (r"redo", "redo"), (r"undo|take that back|how it was", "undo"),
     (r"select (?:all|everything)", "select_all"), (r"\bsave", "save"),
-    (r"(?:reopen|restore).*tab", "reopen_tab"), (r"new tab|open (?:a |another )?tab", "new_tab"), (r"clos\w+ .*tab", "close_tab"),
+    (r"(?:reopen|restore|bring back|get back|recover).*tab", "reopen_tab"), (r"new tab|open (?:a |another )?tab", "new_tab"), (r"clos\w+ .*tab", "close_tab"),
     (r"next tab", "next_tab"), (r"(?:previous|last) tab", "previous_tab"),
-    (r"refresh|reload", "refresh"), (r"go back|\bback\b", "back"), (r"forward", "forward"), (r"new window", "new_window"),
+    (r"refresh|reload", "refresh"), (r"go back|\bback\b|previous page", "back"), (r"forward", "forward"), (r"new window", "new_window"),
     (r"new (?:document|file|note)", "new"), (r"\bfind\b", "find"), (r"\bprint", "print"), (r"zoom in", "zoom_in"), (r"zoom out", "zoom_out"),
-    (r"\bdelete|backspace|erase", "delete"), (r"enter|return", "enter"), (r"escape", "escape"), (r"space", "space"), (r"\btab\b", "tab"),
+    (r"\bdelete|backspace|erase", "delete"), (r"enter|return", "enter"), (r"escape", "escape"), (r"space", "space"), (r"(?:press|hit|push) .*\btab\b|^tab$", "tab"),
     (r"\bbold", "bold"),
 )  # fmt: skip
 
@@ -260,13 +288,14 @@ for phrase, value in {
     "scroll down|page down": ("scroll", "down"), "scroll up|page up": ("scroll", "up"), "scroll to the top": ("scroll", "top"),
     "scroll to the bottom": ("scroll", "bottom"), "copy|copy that|copy this": ("shortcut", "copy"), "paste|paste that|paste it": ("shortcut", "paste"),
     "undo|undo that": ("shortcut", "undo"), "redo|redo that": ("shortcut", "redo"), "save|save it|save this": ("shortcut", "save"),
-    "select all": ("shortcut", "select_all"), "new tab|open a new tab|open new tab": ("shortcut", "new_tab"),
-    "close tab|close this tab|close the tab": ("shortcut", "close_tab"), "next tab": ("shortcut", "next_tab"), "previous tab": ("shortcut", "previous_tab"),
+    "new window|open a new window|open new window": ("shortcut", "new_window"),
+    "select all|highlight all|select everything|highlight everything": ("shortcut", "select_all"), "new tab|open a new tab|open new tab|open a tab|open another tab": ("shortcut", "new_tab"),
+    "close tab|close this tab|close the tab": ("shortcut", "close_tab"), "reopen tab|reopen the tab|reopen the last tab|reopen closed tab": ("shortcut", "reopen_tab"), "next tab": ("shortcut", "next_tab"), "previous tab": ("shortcut", "previous_tab"),
     "refresh|reload|refresh the page": ("shortcut", "refresh"), "press enter|hit enter|press return|hit return": ("shortcut", "enter"),
-    "press escape": ("shortcut", "escape"), "press tab": ("shortcut", "tab"), "mute": ("system", "mute"), "unmute": ("system", "unmute"),
+    "press escape": ("shortcut", "escape"), "press tab": ("shortcut", "tab"), "mute|mute it|mute the sound|kill the sound|turn off the sound|turn the sound off|sound off": ("system", "mute"), "unmute": ("system", "unmute"),
     "volume up|louder|turn it up": ("system", "volume_up"), "volume down|quieter|turn it down": ("system", "volume_down"),
     "dark mode": ("system", "dark"), "light mode": ("system", "light"), "take a screenshot|screenshot": ("system", "screenshot"),
-    "play|pause|play music|pause the music": ("media", "playpause"), "next song|next track|skip": ("media", "next"),
+    "play|pause|play music|pause the music": ("media", "playpause"), "next song|next track|skip|skip it|skip this|skip this song|skip this track|skip the song": ("media", "next"),
     "previous song|previous track": ("media", "previous"), "maximize|maximise": ("window", "maximize"), "minimize|minimise": ("window", "minimize"),
     "zoom in": ("shortcut", "zoom_in"), "zoom out": ("shortcut", "zoom_out"), "go back": ("shortcut", "back"), "go forward": ("shortcut", "forward"),
     "full screen": ("window", "fullscreen"), "left half": ("window", "left"), "right half": ("window", "right"),
@@ -277,6 +306,23 @@ for phrase, value in {
 
 def exact(text):
     return EXACT.get(re.sub(r"[^\w' ]", "", text.lower()).strip())
+
+
+# The start of a command whose other half comes after a pause: "type in...", "search for...", "focus."
+HALF = re.compile(
+    r"^(?:type(?: in| out)?|write(?: down)?|search(?: for)?|google|look up|open(?: up)?|launch|close|quit|go to|switch to|focus(?: on)?|clear|select|highlight|drag|"
+    r"hover(?: over)?|(?:right |double )?click on|scroll|move|play)(?: (?:the|a|an|my))?\W*$", re.I
+)
+
+
+def joined(first, then):
+    """The two halves of a command as one, or None when the second is a command of its own."""
+    first, then = clean(first).rstrip(" .,!?…-"), clean(then)
+    if not then or STOP.match(then.rstrip(" .!")):
+        return None
+    if not DICTATION.match(first) and (re.match(rf"^{VERB}\b", then, re.I) or exact(then)):
+        return None
+    return f"{first} {then}"
 
 
 YES = re.compile(r"^(?:yes|yeah|yep|yup|sure|confirm|confirmed|do it|go ahead|ok|okay|correct|please do)\b", re.I)
@@ -294,6 +340,6 @@ def answer(text):
     return None
 
 
-# How Whisper writes the wake word. Only used in hands-free mode.
-WAKE = re.compile(r"^\W*(?:(?:hey|ok|okay)\W+)?(?:computer|laya|leia|layla|leya)\b[\s,.!:]*", re.I)
+# What Whisper writes for a cough, a click or a hum.
+NOISE = re.compile(r"^\W*(?:(?:you|thank you(?: so much| very much)?|thanks for watching|bye(?:[- ]bye)?|hmm*|mm+|uh+|um+|oh|ah)\W*)*$", re.I)
 STOP = re.compile(r"^(?:stop|cancel|abort|never ?mind|halt|forget it)$", re.I)

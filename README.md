@@ -1,6 +1,7 @@
 # LayaDive
 
-Control your Mac by voice, entirely on your Mac. Hold **right ⌘**, say what you want, let go.
+Control your Mac by voice, entirely on your Mac. Say your wake-up phrase, then what you want,
+as many times as you like, then your closing phrase.
 
 It is a local take on OpenAI's Skydive. [Laya](https://huggingface.co/convaiinnovations/laya), a small
 open decision model, picks the action. [Whisper](https://github.com/ggml-org/whisper.cpp) turns speech
@@ -31,8 +32,15 @@ control at all, say "show grid", close in with numbers from 1 to 9, then "click"
 The aim is that anything you can do with the keyboard and trackpad can be said, except what could harm the Mac:
 passwords, security settings, disks and macOS's own permission questions are off limits, and risky steps ask first.
 
-Longer goals are first split into steps by a local language model, and you are shown the steps before
-anything happens.
+Commands said plainly are understood at once. When LayaDive isn't sure, a small local language model rewords what you
+said into commands it knows, which takes about a second more. Harmless steps, such as scrolling, opening or typing,
+start as soon as the model has written them. If it would click, close or press Enter, or there are more than three steps,
+you are shown what is left first.
+
+After each action LayaDive looks at the screen again. An orange question mark means it did what you said but saw nothing
+change, for example because the page was already at the end. It never repeats an action by itself.
+
+You can pause in the middle: "type in…" waits a few seconds for the words.
 
 Commands are in English.
 
@@ -45,20 +53,29 @@ You need an Apple silicon Mac with macOS 14 or later, Xcode, and [uv](https://do
     open ~/Applications/LayaDive.app
 
 1. Allow the permissions macOS asks for: Accessibility, Screen Recording, Microphone and Automation.
-2. Optional: choose **Teach My Voice…** from the menu bar icon and read out six phrases. From then on it obeys only you.
-   Switch that off and on with **Only Obey My Voice**. While it is off, it obeys anyone who holds the key.
+2. Record your two phrases. LayaDive asks for them on the first start and does nothing until it has both. Say each one
+   three times: the **wake-up phrase** starts it taking commands, the **closing phrase** stops it.
+   Change them later from the menu bar icon.
+3. Optional: choose **Teach My Voice…** and read out six sentences. From then on it obeys only you.
+   Switch that off and on with **Only Obey My Voice**. While it is off, it obeys anyone who says the phrase, videos included.
 
 A free Apple Development certificate (Xcode > Settings > Accounts) keeps the permissions across rebuilds.
 
-**Hands-free mode** is off by default. Turn it on in the menu and start with "Computer, …". It keeps the
-microphone on and works only while **Only Obey My Voice** is on. Approving a question still needs the key.
+**Choosing phrases:** two to six ordinary words that you don't otherwise say, such as "good morning, computer" and
+"that's all for now". Invented names are misheard more often. You can say the phrase and a command in one breath.
+In a test with computer voices, 5% of phrases were missed, and "hey later we can go…" was once taken for "hey Laya".
+
+**The microphone stays on** while the app runs and the screen is unlocked, so macOS shows its orange dot. What you say
+is turned into text on your Mac and dropped unless it starts with your phrase. LayaDive also stops taking commands by
+itself after five minutes without one. A pause of about half a second ends a command, and Esc cancels it.
 
 If your default microphone is a Bluetooth headset, LayaDive uses the Mac's own microphone instead, so
 your music keeps playing at full quality.
 
 ## Speed
 
-Measured on an M2 MacBook Pro with 24 GB, from releasing the key to the action being done:
+Measured on an M2 MacBook Pro with 24 GB, from the end of the command to the action being done. Add about half a
+second, which is how long LayaDive waits to be sure you have finished:
 
 | | |
 |---|---|
@@ -68,7 +85,7 @@ Measured on an M2 MacBook Pro with 24 GB, from releasing the key to the action b
 | Open a project in VS Code | 0.45 s once the words are known |
 
 Turning speech into text adds about 0.1 to 0.15 s. The app uses about 1.2 GB of memory, and about 2 GB
-more while the planning model is loaded. That model is unloaded after ten idle minutes.
+more while the language model is loaded. It loads when you say the wake-up phrase and is unloaded after ten idle minutes.
 
 ## Settings
 
@@ -76,15 +93,15 @@ more while the planning model is loaded. That model is unloaded after ten idle m
 
     {"project_roots": ["/path/to/more/projects"], "editor": "Visual Studio Code", "writer_model": "qwen2.5:7b"}
 
-`writer_model` splits up long goals. The default is [Ternary Bonsai 4B](https://huggingface.co/prism-ml/Ternary-Bonsai-2-4B-gguf),
+`writer_model` is the language model for unclear commands and long goals. The default is [Ternary Bonsai 4B](https://huggingface.co/prism-ml/Ternary-Bonsai-2-4B-gguf),
 built into the app. The name of any model installed with Ollama works too.
 
 ## How it is put together
 
 - `core/` is the shared part, in Python: understanding commands, choosing actions, the voice check.
-- `mac/` is the Mac part, in Swift: microphone, key, screen, permissions, asking you.
+- `mac/` is the Mac part, in Swift: microphone, screen, permissions, asking you.
 - `windows/` describes what a Windows part must provide. **It isn't built yet**, and nothing here has been run on Windows.
-- `training/` fine-tunes Laya on spoken commands. `evals/` scores it and the planning model.
+- `training/` fine-tunes Laya on spoken commands. `evals/` scores it, the language model, the phrases and whole commands.
 
 The two parts talk over a private pipe using the short list of calls in `core/layadive/host.py`.
 

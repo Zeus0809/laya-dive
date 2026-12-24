@@ -7,7 +7,8 @@ enum DevChannel {
     static let pipe = Permissions.logDir.appendingPathComponent("dev.fifo").path
     static let logURL = Permissions.logDir.appendingPathComponent("dev.jsonl")
     private static var file: FileHandle?
-    static var spoke: () -> Void = {}
+    static var hear: (Data) -> Void = { _ in } // takes the same way as the microphone
+    static var press: (String) -> Void = { _ in } // a menu item, by name
 
     static func open(_ core: Core) {
         unlink(pipe)
@@ -20,20 +21,19 @@ enum DevChannel {
             var line: UnsafeMutablePointer<CChar>?, size = 0
             while getline(&line, &size, stream) > 0 {
                 guard let line, let m = try? JSONSerialization.jsonObject(with: Data(String(cString: line).utf8)) as? [String: Any] else { continue }
-                if let path = m["wav"] as? String, let d = FileManager.default.contents(atPath: path) { spoke(); core.send(["event": "speech", "wav": d.base64EncodedString()]) }
+                if let path = m["wav"] as? String, let d = FileManager.default.contents(atPath: path) { hear(d) }
+                else if let item = m["menu"] as? String { press(item) }
                 else if let paths = m["enroll"] as? [String] { core.send(["event": "enroll", "wavs": paths.compactMap { FileManager.default.contents(atPath: $0)?.base64EncodedString() }]) }
-                else if let s = m["hold"] as? Double { // really presses the talk key, so the monitor and microphone are tested too
-                    for down in [true, false] {
-                        let e = CGEvent(keyboardEventSource: nil, virtualKey: 54, keyDown: down)
-                        e?.flags = down ? CGEventFlags(rawValue: CGEventFlags.maskCommand.rawValue | 0x10) : []
-                        e?.post(tap: .cghidEventTap)
-                        if down { usleep(UInt32(min(s, 10) * 1_000_000)) }
-                    }
-                }
                 else if m["inspect"] != nil { inspect() }
                 else { core.send(m) }
             }
         }
+    }
+
+    private static func tabTime(_ w: AXUIElement?) -> Int {
+        let t = Date()
+        _ = w.map(Elements.tabs)
+        return Int(Date().timeIntervalSince(t) * 1000)
     }
 
     /// What is really in front, to check results against rather than trusting status messages.
@@ -44,7 +44,7 @@ enum DevChannel {
         let f = w.flatMap { Elements.frame(Elements.attr($0, "AXPosition"), Elements.attr($0, "AXSize")) } ?? .zero
         let all = (try? Elements.read()) ?? []
         log(["state": "inspect", "app": app.localizedName ?? "", "title": w.flatMap { Elements.attr($0, "AXTitle") as? String } ?? "",
-             "window": [f.minX, f.minY, f.width, f.height].map { Int($0) }, "ms": Int(Date().timeIntervalSince(start) * 1000), "count": all.count, "fullscreen": w.flatMap { Elements.attr($0, "AXFullScreen") as? Bool } ?? false,
+             "window": [f.minX, f.minY, f.width, f.height].map { Int($0) }, "ms": Int(Date().timeIntervalSince(start) * 1000), "count": all.count, "tabs": w.map(Elements.tabs) ?? "", "tabs_ms": tabTime(w), "fullscreen": w.flatMap { Elements.attr($0, "AXFullScreen") as? Bool } ?? false,
              "elements": all.filter { $0.role != "menu" }.prefix(60).map { "\($0.role): \($0.label.prefix(60)) @\(Int($0.frame.minX)),\(Int($0.frame.minY))" }])
     }
 

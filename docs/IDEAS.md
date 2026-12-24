@@ -54,5 +54,4 @@ multilingual one, which is likely slower or larger, Russian wording rules, and a
 ## Better left out
 
 - **Commands from a phone or over the network.** Today there is no way in from outside, which is its strongest protection.
-- **Hands-free without a taught voice.** Any video or visitor could control the Mac.
 - **Settings that switch off the safety questions.** Any program able to edit the file could switch them off too.

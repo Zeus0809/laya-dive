@@ -7,6 +7,7 @@ final class Core {
     var onExit: () -> Void = {}
     let actions = Actions()
     private var process: Process?
+    var running: Bool { process != nil }
     private let input = Pipe(), output = Pipe()
     private let writeLock = NSLock()
     private let work = DispatchQueue(label: "dev.layadive.calls", attributes: .concurrent)

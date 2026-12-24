@@ -80,7 +80,7 @@ final class Hud {
         answer = nil
         hide?.cancel()
         steady()
-        layout("questionmark.circle.fill", question, "Hold right ⌘ and say “yes, go ahead” or “no”, or click", .systemOrange, asking: true)
+        layout("questionmark.circle.fill", question, "Say “yes, go ahead” or “no”, or click", .systemOrange, asking: true)
         answer = then
     }
 

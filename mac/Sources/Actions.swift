@@ -37,7 +37,7 @@ final class Actions {
         case "keys":
             guard let k = a["keys"] as? [String] else { throw Fail("Missing keys") }
             try Keys.combo(k, times: a["times"] as? Int ?? 1)
-        case "scroll": try scroll(string("direction"), a["amount"] as? Double ?? 1)
+        case "scroll": return ["marked": try scroll(string("direction"), a["amount"] as? Double ?? 1)]
         case "pointer":
             Overlay.shared.hide()
             try Pointer.act(string("action"), a["id"] as? Int, a["mods"] as? [String] ?? [])
@@ -56,6 +56,10 @@ final class Actions {
             case "grid": try Overlay.shared.grid(a["cell"] as? Int)
             default: Overlay.shared.hide()
             }
+        case "look":
+            var seen = Elements.look(deep: a["deep"] as? Bool ?? false, fresh: a["fresh"] as? Bool ?? true, marking: a["mark"] as? Bool ?? false, tabs: a["tabs"] as? Bool ?? false)
+            if let id = a["id"] as? String { seen["running"] = !NSRunningApplication.runningApplications(withBundleIdentifier: id).isEmpty }
+            return seen
         case "menu": return try Elements.menu(string("name")).map { ["id": $0.id, "label": $0.label, "role": $0.role] }
         case "select_text": try Elements.select(string("text"), a["place"] as? String ?? "select")
         case "type_text": try Keys.type(string("text"))
@@ -86,7 +90,9 @@ final class Actions {
         }
         let running = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
         DispatchQueue.main.sync { apps = found.mapValues(\.1) }
-        return found.map { ["id": $0.key, "name": $0.value.0, "running": running.contains($0.key)] }.sorted { ($0["name"] as! String) < ($1["name"] as! String) }
+        let link = URL(string: "https://example.com")!, id = { (u: URL) in Bundle(url: u)?.bundleIdentifier }
+        let browsers = Set(NSWorkspace.shared.urlsForApplications(toOpen: link).compactMap(id)), usual = NSWorkspace.shared.urlForApplication(toOpen: link).flatMap(id)
+        return found.map { ["id": $0.key, "name": $0.value.0, "running": running.contains($0.key), "browser": $0.key == usual ? "default" : browsers.contains($0.key) ? "yes" : ""] }.sorted { ($0["name"] as! String) < ($1["name"] as! String) }
     }
 
     private func openApp(_ id: String) throws {
@@ -219,19 +225,23 @@ final class Actions {
         Pointer.place(CGPoint(x: s.minX + s.width * x, y: top - s.maxY + s.height * y))
     }
 
-    private func scroll(_ direction: String, _ much: Double) throws {
+    /// Marks what is about to scroll, for `look`. Returns how many things it could mark.
+    private func scroll(_ direction: String, _ much: Double) throws -> Int {
         let app = try Elements.front()
         let steps: [String: (Int32, Int)] = ["down": (-120, 5), "up": (120, 5), "right": (-120, 4), "left": (120, 4), "bottom": (-3000, 25), "top": (3000, 25)]
         guard let (amount, base) = steps[direction] else { throw Fail("Unknown direction") }
         guard let w = Elements.window(of: app), let f = Elements.frame(Elements.attr(w, kAXPositionAttribute), Elements.attr(w, kAXSizeAttribute)) else { throw Fail("There's nothing to scroll") }
-        // Under the pointer when it is over the window, as with a trackpad, so a sidebar can be scrolled too.
+        // Under the pointer, as with a trackpad, so a sidebar can be scrolled too. But a pointer left on a tab or a
+        // toolbar would scroll nothing, so then it moves to the middle of the window.
         let over = Pointer.here, sideways = direction == "left" || direction == "right"
+        if !f.contains(over) || !Elements.scrolls(at: over, in: app.processIdentifier) { Pointer.place(CGPoint(x: f.midX, y: f.midY)) }
+        let marked = Elements.mark(app.processIdentifier)
         for _ in 0 ..< max(1, Int(Double(base) * max(0.2, min(much, 10)))) {
             let e = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: sideways ? 0 : amount, wheel2: sideways ? amount : 0, wheel3: 0)
-            e?.location = f.contains(over) ? over : CGPoint(x: f.midX, y: f.midY)
-            e?.postToPid(app.processIdentifier)
+            e?.post(tap: .cghidEventTap) // Chrome ignores scrolling sent straight to it
             usleep(8000)
         }
+        return marked
     }
 
     // System
@@ -299,10 +309,10 @@ final class Actions {
     }
 }
 
-/// The voice profile lives in the login keychain, readable only by this signed app.
+/// The voice profile and the two phrases live in the login keychain, readable only by this signed app.
 enum Vault {
     private static func query(_ name: String) throws -> [CFString: Any] {
-        guard name == "voice" else { throw Fail("Unknown item") }
+        guard ["voice", "phrases"].contains(name) else { throw Fail("Unknown item") }
         #if DEV
         let account = name + "-test" // tests never touch the real profile
         #else
@@ -311,8 +321,8 @@ enum Vault {
         return [kSecClass: kSecClassGenericPassword, kSecAttrService: "dev.layadive.mac", kSecAttrAccount: account]
     }
 
-    /// Set after a voice lesson, which itself needs Touch ID when a voice is already known. One save each.
-    static var mayLearn = false
+    /// What the user is teaching right now. A lesson allows one save; replacing a voice needs Touch ID first.
+    static var mayLearn: Set<String> = []
 
     /// Anything but a clear "not found" counts as yes, so a keychain problem can't be used to teach a new voice.
     static var hasVoice: Bool {
@@ -354,8 +364,7 @@ enum Vault {
 
     static func set(_ name: String, _ text: String) throws {
         #if !DEV
-        guard mayLearn else { throw Fail("A new voice can only be saved after a lesson") }
-        mayLearn = false
+        guard mayLearn.remove(name) != nil else { throw Fail("That can only be saved after it was taught") }
         #endif
         let q = try query(name), data = [kSecValueData: Data(text.utf8)]
         var status = SecItemUpdate(q as CFDictionary, data as CFDictionary)
