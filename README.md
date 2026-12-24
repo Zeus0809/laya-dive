@@ -11,7 +11,7 @@ into text. Nothing you say or have on screen is sent to any server.
 | | |
 |---|---|
 | Apps and folders | "open Safari", "quit Notes", "open my downloads folder" |
-| Web | "go to GitHub", "search for the weather in Berlin" |
+| Web | "go to GitHub", "search for the weather in Berlin", "find an article about pancakes and open it", "go to Amazon and search for a USB-C cable", "play a video about sourdough on YouTube" |
 | Screen | "click Learn more", "scroll down a little", "type see you at six" |
 | Any key | "press command shift T", "option left three times", "press F5" |
 | Any click | "double click the report", "right click", "command click the first link", "press and hold Record" |

@@ -19,6 +19,12 @@ SITES = {
     "the new york times": "nytimes.com", "bbc": "bbc.com", "ebay": "ebay.com", "whatsapp web": "web.whatsapp.com", "notion": "notion.so",
     "figma": "figma.com", "apple": "apple.com",
 }  # fmt: skip
+SEARCHES = {
+    "google": "https://www.google.com/search?q=", "youtube": "https://www.youtube.com/results?search_query=", "github": "https://github.com/search?type=repositories&q=",
+    "wikipedia": "https://en.wikipedia.org/w/index.php?search=", "amazon": "https://www.amazon.com/s?k=", "reddit": "https://www.reddit.com/search/?q=",
+    "ebay": "https://www.ebay.com/sch/i.html?_nkw=", "google maps": "https://www.google.com/maps/search/?api=1&query=", "maps": "https://www.google.com/maps/search/?api=1&query=",
+    "stack overflow": "https://stackoverflow.com/search?q=",
+}  # fmt: skip
 PROJECT_ROOTS = ["Desktop/Projects", "Projects", "code", "Code", "dev", "Developer", "src", "repos", "ExternalGithub", "Documents/GitHub", "Documents/Projects"]
 MARKERS = (".git", "package.json", "pyproject.toml", "Cargo.toml", "go.mod", "pubspec.yaml", "requirements.txt")
 DOMAIN = re.compile(r"^(?:https?://)?((?:[a-z0-9-]+\.)+[a-z]{2,})(/\S*)?$", re.I)
@@ -65,5 +71,5 @@ def url_for(spoken):
     return f"https://{m.group(1)}{m.group(2) or ''}" if m else None
 
 
-def search_url(query):
-    return "https://www.google.com/search?q=" + quote_plus(query)
+def search_url(query, site="google"):
+    return SEARCHES[site] + quote_plus(query)

@@ -46,6 +46,7 @@ class Agent:
         self.refreshed = 0.0
         self._ahead = None
         self.numbers = None  # ids by spoken number while numbers are on screen, or "grid"
+        self.searched = False  # the last thing this utterance did was a web search
 
     # Facts
 
@@ -92,11 +93,11 @@ class Agent:
         """Carries out everything in one utterance. Returns the results, for tests and logs."""
         started = started or time.monotonic()
         self.cancelled.clear()
-        steps = parse.steps(text)
+        steps = parse.sites(parse.steps(text), facts.SEARCHES)
         if not steps:
             self.host.status("idle")
             return []
-        results = []
+        results, self.searched, before = [], False, None
         for i, step in enumerate(steps):
             if self.cancelled.is_set():
                 self.host.status("done", "Stopped")
@@ -104,12 +105,20 @@ class Agent:
             t = time.monotonic()
             try:
                 self.host.status("thinking", step, step=i + 1, of=len(steps))
-                action = self.resolve(step, first=i == 0)
+                if before and self._on_page(step):
+                    self.arrive(before)
+                    if self.cancelled.is_set():
+                        self.host.status("done", "Stopped")
+                        break
+                    action = self.patiently(step)
+                else:
+                    action = self.resolve(step, first=i == 0)
                 if action is None:
                     self.host.status("idle", f"Heard: {step}")
                     results.append((step, None, None))
                     continue
                 decided = time.monotonic()
+                before = self.host.call("frontmost") if action.kind == "open_url" and i + 1 < len(steps) else None
                 done = self.perform(action, step) or action.label
                 now = time.monotonic()
                 self.host.status("done", done, say=action.say, ms=round((now - (started if i == 0 else t)) * 1000), decide_ms=round((decided - t) * 1000), step=i + 1, of=len(steps))
@@ -153,7 +162,12 @@ class Agent:
             action = self._by_hand(step, *said)
             if action:
                 return action
-        if parse.CLICK_ONLY.match(step):
+        if self.searched and parse.FOUND.match(step):
+            step = f"click the first {'video' if self.searched == 'youtube' else 'result'}"
+        inside = parse.IN_SITE.match(step)
+        if inside and inside.group(1) in facts.SEARCHES:
+            return Action("open_url", f"Searched {self.SPELLED.get(inside.group(1), inside.group(1).title())} for {inside.group(2)}", {"url": facts.search_url(inside.group(2), inside.group(1))})
+        if parse.CLICK_ONLY.match(step) or self._ordinal(step):
             self._ahead = None
             return self._click(step)
         # Reading the screen takes as long as deciding, so when a click is likely both start at once.
@@ -171,6 +185,10 @@ class Agent:
                 return getattr(self, "_" + name)(step)
             except Unclear as e:
                 problem = problem or e
+        # A goal in the user's own words fits no single command well. The plan is shown and asked about first.
+        chance = dict(ranked)
+        if problem is None and chance.get("task", 0) >= 0.15 and chance["task"] > chance.get("none", 0):
+            return self._task(step)
         raise problem or Unclear(f"I'm not sure what you meant by “{step}”")
 
     def _simple(self, kind, value, /, **extra):
@@ -267,6 +285,9 @@ class Agent:
         return self._table("system", parse.SYSTEM, step)
 
     def _media(self, step):
+        named = re.match(r"^(?:play|watch|put on|listen to) (.+)$", step, re.I)
+        if named and not parse.NOTHING_NAMED.match(named.group(1)):
+            return self._task(step)  # a particular thing to play, not the play key
         return self._table("media", parse.MEDIA, step)
 
     def _scroll(self, step):
@@ -276,6 +297,8 @@ class Agent:
         return self._table("shortcut", parse.SHORTCUT, step)
 
     def _type_text(self, step):
+        if not parse.TYPE.match(step):
+            return self._task(step)  # "start a new note that says buy milk" is not itself the text
         text = parse.target_type(step)
         if not text:
             raise Unclear("Type what?")
@@ -350,14 +373,46 @@ class Agent:
         return box["items"]
 
     ORDINAL = {"first": 0, "second": 1, "third": 2, "fourth": 3, "fifth": 4, "last": -1, "top": 0}
+    SKIP = re.compile(r"^(?:skip (?:to|navigation)\b|accessibility (?:help|links))", re.I)
+    RESULT = re.compile(r"https?://| › ")  # a search result's link carries its address
+    LENGTH = re.compile(r"\b\d+ (?:second|minute|hour)s?\b", re.I)  # a video's link says how long it is
+    AD = re.compile(r"^(?:sponsored|ads?)\b.{0,20}$", re.I)
+
+    @staticmethod
+    def _ordinal(step):
+        return parse.CLICK.match(step) and (m := parse.ORDINAL.match(parse.target_click(step))) and m.group(3)
+
+    SPELLED = {"youtube": "YouTube", "github": "GitHub", "ebay": "eBay"}
+
+    def _on_page(self, step):
+        """Does this step need the page the last one opened?"""
+        return bool(parse.CLICK_ONLY.match(step) or self._ordinal(step) or (self.searched and parse.FOUND.match(step)))
+
+    def _nth(self, m, items):
+        """The first result, the second video. None rather than a guess when the page shows no such thing."""
+        words, kind = (m.group(2) or "").lower(), (m.group(3) or "one").lower()
+        pool = [e for e in items if not self.SKIP.match(e["label"])]
+        results = [e for e in pool if e["role"] == "link" and self.RESULT.search(e["label"])]
+        if self.searched == "google" or (results and kind in ("result", "link", "one")):
+            if any(e["role"] == "text" and self.AD.match(e["label"]) for e in items):
+                raise Unclear("Some of these are ads. Say the name of the one you want, or “show numbers”")
+            pool = results
+        elif kind == "video":
+            pool = [e for e in pool if e["role"] == "link" and self.LENGTH.search(e["label"])]
+        elif kind in ("article", "story", "post"):
+            pool = [e for e in pool if e["role"] == "link" and len(e["label"].split()) >= 4]
+        elif kind not in ("one", "item", "option"):
+            pool = [e for e in pool if e["role"] == ("link" if kind == "result" else kind)]
+        for w in words.split():
+            if w not in ("search", "google", "web"):
+                pool = [e for e in pool if w in e["label"].lower()]
+        i = self.ORDINAL[m.group(1).lower()]
+        return pool[i] if len(pool) > max(i, 0) else None
 
     def choose(self, step, heard, items):
-        m = re.match(r"(?:the )?(first|second|third|fourth|fifth|last|top)\b\s*(link|button|result|option|tab|item|one)?", heard, re.I)
+        m = parse.ORDINAL.match(heard)
         if m and not any(match.score(heard, e["label"]) > 0.9 for e in items):
-            want = (m.group(2) or "").lower()
-            pool = [e for e in items if want in ("", "one", "item", "option") or (want == "result" and e["role"] == "link") or want in e["role"].lower()]
-            i = self.ORDINAL[m.group(1).lower()]
-            return pool[i] if len(pool) > max(i, 0) else None
+            return self._nth(m, items)
         by_label = {}
         for e in items:
             by_label.setdefault(e["label"][:80], e)
@@ -401,6 +456,9 @@ class Agent:
                 raise Unclear("I can't find anything to number here")
         elif kind in ("press", "pointer", "drag", "open_app", "open_url", "open_path", "quit_app") and a.get("action") != "hover":
             self.numbers = None
+        if kind not in ("scroll", "window"):
+            url = a["url"] if kind == "open_url" else ""
+            self.searched = next((s for s in ("google", "youtube") if url.startswith(facts.search_url("", s))), False)
         if kind in ("open_app", "quit_app"):
             for app in self.apps:
                 if app["id"] == a["id"]:
@@ -425,7 +483,7 @@ class Agent:
             steps = json.loads(self.engines.write(self.PLANNER, goal, 300, schema))["steps"][:8]
         except (ValueError, KeyError):
             steps = []
-        steps = [parse.clean(s)[:150] for s in steps if isinstance(s, str) and parse.clean(s)]
+        steps = parse.sites([parse.clean(s)[:150] for s in steps if isinstance(s, str) and parse.clean(s)], facts.SEARCHES)
         if not steps:
             raise Unclear("I couldn't break that down into steps I can do")
         if self.cancelled.is_set():
@@ -437,31 +495,45 @@ class Agent:
                 return "Stopped"
             self.host.status("working", s, step=i + 1, of=len(steps))
             action = self.resolve_planned(s)
+            if self.cancelled.is_set():
+                return "Stopped"
+            before = self.host.call("frontmost") if action.kind == "open_url" else None
             self.perform(action, s)
-            if action.kind in ("open_url", "press", "open_app"):
+            if before:
+                self.arrive(before)
+            elif action.kind in ("press", "open_app"):
                 self.settle()
         return "Finished: " + goal[:80]
 
-    def resolve_planned(self, step):
-        action = None
-        for _ in range(4):  # pages take a moment to show the control a step names
+    def patiently(self, step):
+        """Pages take a moment to show the control a step names."""
+        for i in range(4):
             try:
-                action = self.resolve(step)
-                break
-            except Unclear as e:
-                problem = e
-                time.sleep(0.7)
-        else:
-            raise problem
+                return self.resolve(step)
+            except Unclear:
+                if i == 3 or self.cancelled.wait(0.7):
+                    raise
+
+    def resolve_planned(self, step):
+        action = self.patiently(step)
         if action is None or action.kind not in self.PLAN_KINDS:
             raise Unclear(f"I can't do the step “{step}”")
         return action
+
+    def arrive(self, before, longest=4.0):
+        """Waits until a page that was just opened has replaced what was in front, then until it is still."""
+        end = time.monotonic() + longest
+        while time.monotonic() < end and self.host.call("frontmost") == before:
+            if self.cancelled.wait(0.1):
+                return
+        self.settle()
 
     def settle(self, longest=2.5):
         """Waits until the front window stops changing."""
         end, last = time.monotonic() + longest, None
         while time.monotonic() < end:
-            time.sleep(0.25)
+            if self.cancelled.wait(0.25):
+                return
             now = [(e["label"], e["role"]) for e in self.host.call("elements", timeout=6)]
             if now and now == last:
                 return

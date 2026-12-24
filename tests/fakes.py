@@ -14,7 +14,8 @@ class FakeHost:
             names = ["Safari", "Google Chrome", "Telegram", "Microsoft Word", "Visual Studio Code", "Calculator", "Postman", "Notes", "Music", "zoom.us"]
             return [{"name": n, "id": "id." + n, "running": n in ("Safari", "Telegram", "Microsoft Word")} for n in names]
         if name == "frontmost":
-            return {"name": "Safari", "id": "id.Safari", "title": "agent.py — laya-dive"}
+            opened = [a["url"] for n, a in self.calls if n == "open_url"]
+            return {"name": "Safari", "id": "id.Safari", "title": opened[-1] if opened else "agent.py — laya-dive"}
         if name in ("elements", "menu") or (name == "overlay" and args["show"] == "numbers"):
             return self.elements
         if name == "confirm":

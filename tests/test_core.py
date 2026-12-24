@@ -60,6 +60,85 @@ class Steps(unittest.TestCase):
         self.check("", [])
 
 
+class Page(unittest.TestCase):
+    PAGE = [{"id": i, "label": label, "role": role} for i, (role, label) in enumerate([
+        ("link", "Skip to main content"), ("link", "Merry Christmas 2026"), ("button", "Google apps"), ("link", "Pancake Wikipedia https://en.wikipedia.org › wiki › Pancake"),
+        ("link", "Best pancakes Food https://food.example › pancakes"), ("link", "Images"), ("text", "Pancake")])]  # fmt: skip
+    IT = {"find a wikipedia article about pancakes": "web_search"}
+
+    def pressed(self, said, page=None, intents=None):
+        a = agent(intents or self.IT, elements=self.PAGE if page is None else page)
+        with mock.patch.object(a, "settle"), mock.patch.object(a.cancelled, "wait", return_value=False):
+            a.run(said)
+        return [c[1]["id"] for c in a.host.acted if c[0] == "press"], a
+
+    def test_open_it_after_a_search(self):
+        for said in ("open it", "open the article", "click the first result", "open the first link"):
+            self.assertEqual(self.pressed("find a wikipedia article about pancakes and " + said)[0], [3], said)
+
+    def test_searching_inside_a_site(self):
+        video = [{"id": 8, "label": "Sourdough for beginners 12 minutes, 3 seconds", "role": "link"}]
+        for said, want in (
+            ("play a video about sourdough on youtube", ["search youtube for sourdough", "click the first video"]),
+            ("watch miles davis on YouTube", ["search youtube for miles davis", "click the first video"]),
+            ("go to amazon and search for a usb c cable", ["search amazon for a usb c cable"]),
+            ("search GitHub for a markdown editor", ["search github for a markdown editor"]),
+            ("find black holes on wikipedia", ["search wikipedia for black holes"]),
+            ("open google maps and look up pharmacies", ["search google maps for pharmacies"]),
+            ("play the video on youtube", ["play the video on youtube"]),
+            ("open safari and search for cats", ["open safari", "search for cats"]),
+            ("search for music on spotify", ["search for music on spotify"]),
+        ):  # fmt: skip
+            self.assertEqual(parse.sites(parse.steps(said), facts.SEARCHES), want, said)
+        ids, a = self.pressed("play a video about sourdough on youtube", video)
+        self.assertEqual(ids, [8])
+        self.assertEqual(a.host.acted[0][1]["url"], "https://www.youtube.com/results?search_query=sourdough")
+        self.assertEqual(self.pressed("search youtube for sourdough and play it", video)[0], [8])
+
+    def test_goals_reach_the_planner_and_chatter_does_not(self):
+        for scores, want in (({"task": 0.28, "shortcut": 0.16, "none": 0.05}, "task"), ({"open_app": 0.33, "task": 0.19, "none": 0.07}, "task"), ({"none": 0.4, "task": 0.05}, None),
+                             ({"system": 0.37, "none": 0.33, "task": 0.03}, None), ({"type_text": 0.79, "task": 0.14, "none": 0.01}, "task")):  # fmt: skip
+            a = agent()
+            a.intent = lambda step, scores=scores: scores
+            try:
+                got = a.resolve("start a new note that says buy milk")
+            except Exception:
+                got = None
+            self.assertEqual(got and got.kind, want, scores)
+
+    def test_play_with_a_subject_is_not_the_play_key(self):
+        a = agent({"": "media"})
+        a.intent = lambda step: {"media": 0.97}
+        for said in ("play", "play some music", "play it again now", "play the next one", "pause the music", "play the video"):
+            self.assertEqual(a.resolve(said).kind, "media", said)
+        for said in ("play the new miles davis album", "play a video about bread", "watch inception"):
+            self.assertEqual(a.resolve(said).kind, "task", said)
+
+    def test_it_means_nothing_without_a_search(self):
+        self.assertEqual(self.pressed("open it")[0], [])
+
+    def test_a_page_still_loading_is_not_guessed_at(self):
+        self.assertEqual(self.pressed("find a wikipedia article about pancakes and open it", self.PAGE[:3])[0], [])
+
+    def test_ads_are_not_opened(self):
+        ids, a = self.pressed("find a wikipedia article about pancakes and open it", [*self.PAGE, {"id": 9, "label": "Sponsored results", "role": "text"}])
+        self.assertEqual(ids, [])
+        self.assertIn("ads", a.host.statuses[-1][1])
+
+    def test_ordinals(self):
+        page = [{"id": 1, "label": "Skip navigation", "role": "link"}, {"id": 2, "label": "Home", "role": "link"}, {"id": 3, "label": "Search", "role": "button"},
+                {"id": 4, "label": "Sourdough for beginners 12 minutes, 3 seconds", "role": "link"}, {"id": 5, "label": "Bread 40 seconds", "role": "link"}]  # fmt: skip
+        for said, want in (("click the first link", [2]), ("click the first button", [3]), ("play the first video", []), ("click the first video", [4]), ("click the second video", [5]),
+                           ("click the last link", [5]), ("click the first bread video", [5]), ("click the third video", [])):  # fmt: skip
+            self.assertEqual(self.pressed(said, page)[0], want, said)
+
+    def test_escape_while_a_page_loads(self):
+        a = agent(self.IT, elements=self.PAGE)
+        with mock.patch.object(a, "settle", side_effect=a.cancelled.set):
+            a.run("find a wikipedia article about pancakes and open it")
+        self.assertEqual([c[0] for c in a.host.acted], ["open_url"])
+
+
 class Names(unittest.TestCase):
     def best(self, heard, names):
         found = match.rank(heard, names, 1, 0.78)

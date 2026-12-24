@@ -104,12 +104,66 @@ def target_search(text):
     return SEARCH_TAIL.sub("", SEARCH.sub("", text, count=1)).strip(" .,!?")
 
 
+def sites(steps, names):
+    """Searches inside a site, in the one form the agent knows: "search youtube for X".
+
+    "Go to amazon", "search for a cable" is one search, and "play X on YouTube" is a search and a click.
+    """
+    site = "(" + "|".join(sorted((n.replace(" ", " ?") for n in names), key=len, reverse=True)) + r"|you tube|git ?hub)(?:\.com|\.org)?"
+    known = {n.replace(" ", ""): n for n in names}
+
+    def name(s):
+        return known[s.lower().replace(" ", "")]
+
+    forms = [
+        (re.compile(rf"^(?:search|look (?:on|in)) (?:on |in )?{site} for (.+)$", re.I), 1, 2),
+        (re.compile(rf"^(?:search|look|find|find me|look up|show me)(?: for)? (.+) (?:on|in) {site}$", re.I), 2, 1),
+    ]
+    play = re.compile(r"^(?:play|watch|put on)(?: me)? (.+) (?:on|from) you ?tube$", re.I)
+    out = []
+    for s in steps:
+        m = play.match(s)
+        if m and not NOTHING_NAMED.match(m.group(1)):
+            what = re.sub(r"^(?:(?:a|an|the|some|any|that|first)\s+)*(?:(?:videos?|clips?)\s+(?:about|of|on|for|with|showing)\s+)?", "", m.group(1), flags=re.I)
+            out += [f"search youtube for {what}", "click the first video"]
+            continue
+        for pattern, where, what in forms:
+            if m := pattern.match(s):
+                s = f"search {name(m.group(where))} for {m.group(what)}"
+                break
+        else:
+            went = out and re.match(rf"^(?:go to|open|visit|navigate to) (?:the )?{site}(?: website| site)?$", out[-1], re.I)
+            what = re.match(r"^(?:search|look)(?: (?:it|there))? for (.+)$|^look up (.+)$", s, re.I)
+            if went and what:
+                out.pop()
+                s = f"search {name(went.group(1))} for {what.group(1) or what.group(2)}"
+        out.append(s)
+    return out
+
+
+IN_SITE = re.compile(r"^search (.+?) for (.+)$")
+# "play" and nothing in particular: the music keys. "play a video about bread" is not that.
+NOTHING_NAMED = re.compile(
+    r"^(?:(?:the|a|some|my|this|that|it|again|now|on|for|me|music|media|songs?|tracks?|tunes?|videos?|playback|playing|next|last|previous|current|one|"
+    r"pause|please|thanks|menu|audio|podcast|movie|film|album|spotify|something|back|same|button)\b\s*)*$", re.I
+)  # fmt: skip
+
+
 def target_type(text):
     return TYPE.sub("", text, count=1).strip()
 
 
+# "the first result", "the second YouTube video", "the last button"
+ORDINAL = re.compile(
+    r"^(?:the )?(first|second|third|fourth|fifth|last|top)(?: (?:(.+) )?(one|link|result|video|article|story|post|button|tab|field|checkbox|item|option)s?)?$", re.I
+)
+# What was just searched for, pointed at instead of named: "find an article about pancakes and open it"
+FOUND = re.compile(r"^(?:click(?: on)?|tap(?: on)?|open(?: up)?|go to|read|play|watch|choose|select)\s+(?:it|that|that one|this|(?:the|that) (?:article|page|result|link|video|site|website))$", re.I)
+
+
 def target_click(text):
-    return CLICK_TAIL.sub("", CLICK.sub("", text, count=1)).strip(" .,!?")
+    named = CLICK.sub("", text, count=1).strip(" .,!?")
+    return named if ORDINAL.match(named) else CLICK_TAIL.sub("", named).strip(" .,!?")
 
 
 ONES = {w: i for i, w in enumerate("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split())}
