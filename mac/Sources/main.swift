@@ -9,7 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var held = false, enrolled = false, ready = false
     private var handsFree = false, asked = Date.distantPast, heardSinceAsk = false
     private var lesson: [Data]?
-    private let phrases = ["Open Safari and go to GitHub", "Close this window please", "Search for the weather this weekend", "Pull the latest changes from the main branch", "Turn the volume down a little", "Review the newest pull request"]
+    private let phrases = ["Open Safari and go to GitHub", "Close this window please", "Search for the weather this weekend", "Put this window on the left half", "Turn the volume down a little", "Click the search field and type hello"]
 
     func applicationDidFinishLaunching(_ note: Notification) {
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)

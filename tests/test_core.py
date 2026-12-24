@@ -1,14 +1,12 @@
 import json
-import subprocess
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
 sys.path[:0] = [str(Path(__file__).parent), str(Path(__file__).parent.parent / "core")]
 from fakes import FakeEngines, FakeHost  # noqa: E402
-from layadive import dev, facts, match, parse  # noqa: E402
+from layadive import facts, hands, match, parse  # noqa: E402
 from layadive.agent import Agent  # noqa: E402
 from layadive.host import CALLS, Host, HostError  # noqa: E402
 
@@ -29,8 +27,8 @@ class Steps(unittest.TestCase):
 
     def test_splits_commands_not_phrases(self):
         self.check("Open Safari and go to GitHub.", ["Open Safari", "go to GitHub"])
-        self.check("Open the laya dive project in VS Code, pull the remote branches and review the latest PR.",
-                   ["Open the laya dive project in VS Code", "pull the remote branches", "review the latest PR"])  # fmt: skip
+        self.check("Open the laya dive project in VS Code, scroll down and right click the first link.",
+                   ["Open the laya dive project in VS Code", "scroll down", "right click the first link"])  # fmt: skip
         self.check("Open Safari. Then close Telegram.", ["Open Safari", "close Telegram"])
         self.check("search for cats and dogs", ["search for cats and dogs"])
 
@@ -38,18 +36,21 @@ class Steps(unittest.TestCase):
         self.check("Type open the door and close the window.", ["Type open the door and close the window."])
         self.check("type hello there and press enter", ["type hello there", "press enter"])
 
-    def test_switching_branches_is_not_guessed(self):
-        a = agent({"": "task"})
-        a.project = "/p/laya-dive"
-        with mock.patch("layadive.dev.branches", return_value=["main", "login-fix"]):
-            for said in ("switch to the login fix branch", "switch to main", "check out login fix"):
-                self.assertEqual(a.resolve(said).kind, "git", said)
-            self.assertFalse(a._names_branch("switch to safari"))
+    def test_only_computer_use(self):
+        for intent in ("git", "review_pr"):
+            a = agent({"": intent})
+            a.run("pull the latest changes")
+            self.assertEqual(a.host.acted, [])
+
+    def test_click_words_are_not_guessed(self):
+        a = agent({"": "system"}, elements=[{"id": 1, "label": "Settings", "role": "button"}, {"id": 2, "label": "Send", "role": "button"}])
+        self.assertEqual(a.resolve("tap on settings").kind, "press")
+        self.assertEqual(a.resolve("hit the send button").args, {"id": 2})
+        self.assertEqual(a.resolve("press enter").kind, "shortcut")
 
     def test_misheard_verbs(self):
         self.check("Quick Calculator", ["quit Calculator"])
-        self.check("Clothes the window and poll the latest changes", ["close the window", "pull the latest changes"])
-        self.check("Review PR 12", ["Review PR 12"])
+        self.check("Clothes the window and press enter", ["close the window", "press enter"])
         self.check("search for quick recipes", ["search for quick recipes"])
 
     def test_politeness_and_noise(self):
@@ -102,7 +103,6 @@ class Acting(unittest.TestCase):
         """Laya said app, but only a project has that name."""
         a = self.do("open leia dive", {"open leia dive": "open_app"})
         self.assertEqual(a.host.acted, [("open_path", {"path": "/p/laya-dive", "app": "Visual Studio Code"})])
-        self.assertEqual(a.project, "/p/laya-dive")
 
     def test_conversation_does_nothing(self):
         self.assertEqual(self.do("he opened the window because it was hot").host.acted, [])
@@ -130,7 +130,7 @@ class Acting(unittest.TestCase):
     def test_clicks_the_exact_label_without_asking(self):
         a = self.do("click settings", {"click settings": "click"}, elements=self.ITEMS)
         self.assertEqual(a.host.acted, [("press", {"id": 3})])
-        self.assertEqual(len(a.engines.asked), 1)
+        self.assertEqual(a.engines.asked, [])
 
     def test_click_on_something_absent(self):
         self.assertEqual(self.do("click banana", {"click banana": "click"}, elements=self.ITEMS).host.acted, [])
@@ -145,7 +145,7 @@ class Acting(unittest.TestCase):
         self.assertEqual(self.do("tidy my life", intents, written=plan, confirm=False).host.acted, [])
 
     def test_plan_cannot_reach_other_actions(self):
-        """The writer may only propose steps from a short list; quitting apps and git are not on it."""
+        """The writer may only propose steps from a short list; quitting apps is not on it."""
         plan = json.dumps({"steps": ["quit telegram"]})
         a = agent({"tidy my life": "task", "quit telegram": "quit_app"}, written=plan)
         with mock.patch("time.sleep"):
@@ -158,6 +158,90 @@ class Acting(unittest.TestCase):
         a.perform = lambda action, step: (real(action, step), a.cancelled.set())[0]
         a.run("open safari and close telegram")
         self.assertEqual([c[0] for c in a.host.acted], ["open_app"])
+
+
+class Hands(unittest.TestCase):
+    """Everything a keyboard and a trackpad can do has a way to be said."""
+
+    def test_any_key(self):
+        for said, want in {
+            "press command shift T": ["cmd", "shift", "t"], "Command + Shift + T": ["cmd", "shift", "t"], "Command-S": ["cmd", "s"], "press option left arrow": ["alt", "left"],
+            "hit space": ["space"], "press F5": ["f5"], "press f five": ["f5"], "Control C": ["ctrl", "c"], "press command comma": ["cmd", ","], "command see": ["cmd", "c"],
+            "press page down": ["page_down"], "press the down arrow": ["down"], "press the letter K": ["k"], "command option escape": ["cmd", "alt", "escape"], "press command one": ["cmd", "1"],
+        }.items():  # fmt: skip
+            self.assertEqual(hands.keys(said), want, said)
+        for said in ("press the blue sign in link", "press home", "press play", "option", "shift the window left", "command center", "use safari", "k", "push harder", "control", "tap delete"):
+            self.assertIsNone(hands.keys(said), said)
+
+    def test_repeats(self):
+        self.assertEqual(hands.read("press down three times")[1], {"keys": ["down"], "times": 3})
+        self.assertEqual(hands.read("press tab twice")[1]["times"], 2)
+        self.assertEqual(hands.read("press delete 500 times")[1]["times"], 30)
+
+    def test_plain_words(self):
+        for said, want in {
+            "go to the end of the line": "line_end", "delete the last word": "delete_word", "select the next word": "select_word_right", "new line": "new_line", "switch app": "switch_app",
+            "next desktop": "next_space", "move this file to the trash": "trash", "delete the selected files": "trash", "empty the trash": "empty_trash", "new folder": "new_folder",
+        }.items():  # fmt: skip
+            self.assertEqual(hands.read(said)[:2], ("shortcut", {"name": want, "times": 1}), said)
+
+    def test_pointer(self):
+        for said, want in {
+            "right click": ("pointer", {"action": "right", "mods": []}), "double-click here": ("pointer", {"action": "double", "mods": []}),
+            "right click on the report": ("pointer", {"action": "right", "mods": [], "target": "the report"}), "command click Learn more": ("pointer", {"action": "click", "mods": ["cmd"], "target": "Learn more"}),
+            "hover over the menu": ("pointer", {"action": "hover", "mods": [], "target": "the menu"}), "press and hold Record": ("pointer", {"action": "hold", "target": "Record"}),
+            "move the mouse left 50 pixels": ("move", {"x": -50, "y": 0}), "move the mouse down a little": ("move", {"x": 0, "y": 25}),
+            "move the mouse to the top right corner": ("move", {"place": "top_right"}), "move the cursor to the middle of the screen": ("move", {"place": "center"}),
+            "drag it down a lot": ("drag", {"x": 0, "y": 500}), "drag photo one to Albums": ("drag", {"source": "photo one", "target": "Albums"}),
+            "grab it": ("pointer", {"action": "down"}), "let go": ("pointer", {"action": "up"}), "show numbers": ("overlay", {"show": "numbers"}), "mouse grid": ("overlay", {"show": "grid"}),
+            "scroll right": ("scroll", {"direction": "right", "amount": 1}), "scroll down a little": ("scroll", {"direction": "down", "amount": 0.4}),
+            "select the words see you": ("select_text", {"text": "see you", "place": "select"}), "put the cursor after hello": ("select_text", {"text": "hello", "place": "after"}),
+            "choose Export from the File menu": ("menu", {"item": "Export", "name": "File"}), "mission control": ("system", {"action": "mission_control"}),
+        }.items():  # fmt: skip
+            self.assertEqual(hands.read(said)[:2], want, said)
+
+    def test_leaves_the_rest_alone(self):
+        for said in ("click settings", "open safari", "search for drag racing", "scroll to the bottom", "write a letter", "select all", "turn it up", "close the tab", "move the window left",
+                     "open the grid project", "delete", "go back", "type command s", "drop me a line", "it was a double click", "show me my documents folder"):  # fmt: skip
+            self.assertIsNone(hands.read(said), said)
+
+    def test_said_as_two(self):
+        self.assertEqual(parse.steps("hold shift and click the last photo"), ["shift click the last photo"])
+        self.assertEqual(parse.steps("drag the report and drop it on Archive"), ["drag the report to Archive"])
+
+    ITEMS = [{"id": 7, "label": "Report", "role": "row"}, {"id": 8, "label": "Archive", "role": "row"}, {"id": 9, "label": "File", "role": "menu"}]
+
+    def test_finds_what_was_named(self):
+        def acted(said):
+            a = agent(elements=self.ITEMS)
+            a.run(said)
+            return a.host.acted
+
+        self.assertEqual(acted("right click the report"), [("pointer", {"action": "right", "mods": [], "id": 7})])
+        self.assertEqual(acted("drag the report to archive"), [("drag", {"source": 7, "target": 8})])
+        self.assertEqual(acted("open the file menu"), [("press", {"id": 9})])
+        self.assertEqual(acted("right click the banana"), [])
+
+    def test_numbers_and_grid(self):
+        a = agent(elements=self.ITEMS)
+        a.run("show numbers")
+        self.assertEqual(a.numbers, [7, 8, 9])
+        a.run("right click 2")
+        self.assertEqual(a.host.acted[-1], ("pointer", {"action": "right", "mods": [], "id": 8}))
+        self.assertIsNone(a.numbers)
+        a.run("show numbers")
+        a.run("three")
+        self.assertEqual(a.host.acted[-1], ("press", {"id": 9}))
+        a.run("show grid")
+        a.run("five")
+        self.assertEqual(a.host.acted[-1], ("overlay", {"show": "grid", "cell": 5}))
+        a.run("click")
+        self.assertEqual(a.host.acted[-1], ("pointer", {"action": "click", "mods": []}))
+
+    def test_typing_is_never_a_key_press(self):
+        a = agent({"type press command q": "type_text"})
+        a.run("type press command q")
+        self.assertEqual(a.host.acted, [("type_text", {"text": "press command q"})])
 
 
 class WrongVoice(unittest.TestCase):
@@ -182,40 +266,6 @@ class Protocol(unittest.TestCase):
             self.assertNotIn(name, CALLS)
             with self.assertRaises(HostError):
                 Host(reader=[], writer=mock.Mock()).call(name)
-
-
-class Git(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        root = Path(self.tmp.name)
-        self.remote, self.repo, self.other = root / "remote", root / "repo", root / "other"
-        self.g(root, "init", "-q", "--template=", "--bare", "-b", "main", str(self.remote))
-        self.g(root, "clone", "-q", "--template=", str(self.remote), str(self.other))
-        self.commit(self.other, "one")
-        self.g(self.other, "push", "-q", "origin", "HEAD:main")
-        self.g(root, "clone", "-q", "--template=", str(self.remote), str(self.repo))
-
-    def g(self, cwd, *args):
-        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args], cwd=cwd, check=True, capture_output=True)
-
-    def commit(self, cwd, name):
-        (Path(cwd) / name).write_text(name)
-        self.g(cwd, "add", "-A")
-        self.g(cwd, "commit", "-q", "-m", name)
-
-    def test_pull_fetch_status_and_switch(self):
-        self.assertEqual(dev.git("pull", self.repo), "Already up to date.")
-        self.commit(self.other, "two")
-        self.g(self.other, "push", "-q", "origin", "HEAD:main", "HEAD:feature/login-form")
-        self.assertEqual(dev.git("pull the remote branches", self.repo), "Fetched, 2 branches updated. Pulled the latest changes.")
-        self.assertIn("two", [p.name for p in self.repo.iterdir()])
-        self.assertEqual(dev.git("what branch am i on", self.repo), "You are on main")
-        self.assertEqual(dev.git("check out the feature login form branch", self.repo), "Switched to feature/login-form.")
-        (self.repo / "x").write_text("x")
-        self.assertIn("1 changed file", dev.git("git status", self.repo))
-        with self.assertRaises(dev.ToolError):
-            dev.git("check out --orphan", self.repo)
 
 
 if __name__ == "__main__":

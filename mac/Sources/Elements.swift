@@ -12,6 +12,7 @@ struct Element {
 /// Reads the controls of the front window from the accessibility tree, and by OCR where an app has none.
 enum Elements {
     static var last: [Int: Element] = [:]
+    private static var numbers: [Int: Element] = [:]
     private static let lock = NSLock()
 
     static func attr(_ e: AXUIElement, _ name: String) -> AnyObject? {
@@ -86,7 +87,7 @@ enum Elements {
     private static let wanted = [kAXRoleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute, kAXPositionAttribute, kAXSizeAttribute,
                                  kAXChildrenAttribute, "AXPlaceholderValue", kAXHelpAttribute, kAXSubroleAttribute, "AXVisibleChildren"] as CFArray
 
-    static func read(limit: Int = 350, budget: TimeInterval = 0.9) throws -> [Element] {
+    static func read(limit: Int = 350, budget: TimeInterval = 0.9, unnamed: Bool = false) throws -> [Element] {
         let app = try front()
         let ax = AXUIElementCreateApplication(app.processIdentifier)
         guard let window = window(of: app) else { throw Fail("\(app.localizedName ?? "This app") has no window open") }
@@ -97,6 +98,7 @@ enum Elements {
         if let menuBar = element(ax, kAXMenuBarAttribute) {
             for item in (attr(menuBar, kAXChildrenAttribute) as? [AXUIElement] ?? []).dropFirst() { queue.append((item, 99)) }
         }
+        for m in openMenus(ax) { queue.insert((m, 0), at: 0) }
         while head < queue.count, out.count < limit, Date() < end {
             let (e, depth) = queue[head]
             head += 1
@@ -105,7 +107,7 @@ enum Elements {
             let role = v[0] as? String ?? ""
             let box = frame(v[4], v[5]) ?? .zero
             let isMenuBar = depth == 99
-            let visible = isMenuBar || (box.width > 2 && box.height > 2 && box.intersects(bounds))
+            let visible = isMenuBar || (role == "AXMenuItem" && box.width > 2) || (box.width > 2 && box.height > 2 && box.intersects(bounds))
             // Links and buttons further down the page count too, but only after everything in view.
             let offscreen = !visible && box.width > 2 && box.height > 2 && (role == "AXLink" || role == "AXButton") && below.count < 120
             if let kind = roles[role], visible || offscreen, v[9] as? String != "AXSecureTextField" {
@@ -114,6 +116,7 @@ enum Elements {
                 var label = text.lazy.compactMap { $0 as? String }.first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? ""
                 if label.isEmpty, kind == "button" || kind == "link" || kind == "row" || kind == "tab" { label = inner(v[6] as? [AXUIElement] ?? [], 3) }
                 label = label.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+                if label.isEmpty, unnamed { label = kind }
                 if !label.isEmpty, label.count <= 160 {
                     let found = Element(id: 1000 + head, label: label, role: kind, ax: e, frame: box, pid: app.processIdentifier)
                     if visible { out.append(found) } else { below.append(found) }
@@ -132,6 +135,34 @@ enum Elements {
         return out
     }
 
+    /// Menus that are open right now: one from the menu bar, or a right-click menu.
+    private static func openMenus(_ app: AXUIElement) -> [AXUIElement] {
+        var out: [AXUIElement] = []
+        if let bar = element(app, kAXMenuBarAttribute) {
+            for item in (attr(bar, kAXChildrenAttribute) as? [AXUIElement]) ?? [] where attr(item, kAXSelectedAttribute) as? Bool == true { out += (attr(item, kAXChildrenAttribute) as? [AXUIElement]) ?? [] }
+        }
+        for c in (attr(app, kAXChildrenAttribute) as? [AXUIElement]) ?? [] where attr(c, kAXRoleAttribute) as? String == "AXMenu" { out.append(c) }
+        // Finder and some others don't list a right-click menu anywhere, but it is there on screen.
+        var hit: AXUIElement?
+        if let p = Pointer.menuAt, AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(p.x + 14), Float(p.y + 14), &hit) == .success, var f = hit {
+            for _ in 0 ..< 3 {
+                if attr(f, kAXRoleAttribute) as? String == "AXMenu" { out.append(f); break }
+                guard let up = element(f, kAXParentAttribute) else { break }
+                f = up
+            }
+            if out.isEmpty { Pointer.menuAt = nil }
+        }
+        if out.isEmpty, var f = element(app, kAXFocusedUIElementAttribute) {
+            if let m = element(f, "AXShownMenu") { out.append(m) }
+            for _ in 0 ..< 3 {
+                if attr(f, kAXRoleAttribute) as? String == "AXMenu" { out.append(f); break }
+                guard let up = element(f, kAXParentAttribute) else { break }
+                f = up
+            }
+        }
+        return out
+    }
+
     private static func inner(_ children: [AXUIElement], _ depth: Int) -> String {
         guard depth > 0 else { return "" }
         for c in children.prefix(6) {
@@ -144,7 +175,7 @@ enum Elements {
         return ""
     }
 
-    static func get(_ id: Int) -> Element? { lock.lock(); defer { lock.unlock() }; return last[id] }
+    static func get(_ id: Int) -> Element? { lock.lock(); defer { lock.unlock() }; return numbers[id] ?? last[id] }
 
     /// Text on screen, for windows without an accessibility tree. The picture stays in memory.
     private static func ocr(_ bounds: CGRect, _ pid: pid_t, from start: Int) -> [Element] {
@@ -182,7 +213,9 @@ enum Elements {
     }
 
     static func press(_ e: Element) throws {
-        guard try front().processIdentifier == e.pid else { throw Fail("The window changed, so I didn't click") }
+        try same(e)
+        try Guard.input()
+        try Guard.label(e.label)
         if let ax = e.ax {
             if e.role == "field" {
                 AXUIElementSetAttributeValue(ax, kAXFocusedAttribute as CFString, kCFBooleanTrue)
@@ -194,21 +227,90 @@ enum Elements {
             // Web content often reports success for AXPress and does nothing, so only trust it for real controls.
             if e.role != "text", e.role != "image", e.role != "row", (names as? [String] ?? []).contains(kAXPressAction), AXUIElementPerformAction(ax, kAXPressAction as CFString) == .success { return }
         }
-        let now = e.ax.flatMap { frame(attr($0, kAXPositionAttribute), attr($0, kAXSizeAttribute)) } ?? e.frame
-        try click(CGPoint(x: now.midX, y: now.midY), pid: e.pid)
-    }
-
-    private static func click(_ p: CGPoint, pid: pid_t) throws {
-        var hit: AXUIElement?, owner: pid_t = 0
-        if AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(p.x), Float(p.y), &hit) == .success, let hit {
-            AXUIElementGetPid(hit, &owner)
-            if owner != pid { throw Fail("Something is covering that, so I didn't click") }
-        }
-        let back = CGEvent(source: nil)?.location
+        let back = Pointer.here, p = try reach(e)
         for type in [CGEventType.leftMouseDown, .leftMouseUp] {
             CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: p, mouseButton: .left)?.post(tap: .cghidEventTap)
             usleep(20000)
         }
-        if let back { CGWarpMouseCursorPosition(back) }
+        CGWarpMouseCursorPosition(back)
+    }
+
+    private static func same(_ e: Element) throws {
+        guard try front().processIdentifier == e.pid else { throw Fail("The window changed, so I didn't click") }
+    }
+
+    /// Where on a control to click: its middle, or for a row its name. The rest of a row is often
+    /// empty space, and dragging from there selects instead of moving.
+    static func point(_ e: Element) -> CGPoint {
+        var r = e.ax.flatMap { frame(attr($0, kAXPositionAttribute), attr($0, kAXSizeAttribute)) } ?? e.frame
+        if e.role == "row", let ax = e.ax, let t = text(ax, 4) { r = CGRect(x: t.minX, y: t.minY, width: min(t.width, 50), height: t.height) }
+        return CGPoint(x: r.midX, y: r.midY)
+    }
+
+    private static func text(_ e: AXUIElement, _ depth: Int) -> CGRect? {
+        for c in ((attr(e, kAXChildrenAttribute) as? [AXUIElement]) ?? []).prefix(8) {
+            if ["AXTextField", "AXStaticText"].contains(attr(c, kAXRoleAttribute) as? String ?? ""), let f = frame(attr(c, kAXPositionAttribute), attr(c, kAXSizeAttribute)), f.width > 4 { return f }
+            if depth > 0, let f = text(c, depth - 1) { return f }
+        }
+        return nil
+    }
+
+    /// The point to click for a control: scrolled into view, and with nothing in front of it.
+    static func reach(_ e: Element) throws -> CGPoint {
+        try same(e)
+        if let ax = e.ax, e.role != "menu item" { AXUIElementPerformAction(ax, "AXScrollToVisible" as CFString) }
+        let p = point(e)
+        var hit: AXUIElement?, owner: pid_t = 0
+        if AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(p.x), Float(p.y), &hit) == .success, let hit {
+            AXUIElementGetPid(hit, &owner)
+            if owner != e.pid { throw Fail("\(NSRunningApplication(processIdentifier: owner)?.localizedName ?? "Something") is covering that, so I didn't click") }
+        }
+        return p
+    }
+
+    /// The items of one menu in the menu bar, whether it is open or not.
+    static func menu(_ name: String) throws -> [Element] {
+        let app = try front(), ax = AXUIElementCreateApplication(app.processIdentifier)
+        guard let bar = element(ax, kAXMenuBarAttribute),
+              let head = (attr(bar, kAXChildrenAttribute) as? [AXUIElement] ?? []).dropFirst().first(where: { (attr($0, kAXTitleAttribute) as? String)?.caseInsensitiveCompare(name) == .orderedSame })
+        else { throw Fail("There's no \(name) menu here") }
+        var out: [Element] = []
+        func walk(_ e: AXUIElement, _ depth: Int) {
+            for c in (attr(e, kAXChildrenAttribute) as? [AXUIElement] ?? []).prefix(80) {
+                if attr(c, kAXRoleAttribute) as? String == "AXMenuItem", let t = attr(c, kAXTitleAttribute) as? String, !t.isEmpty, attr(c, kAXEnabledAttribute) as? Bool != false {
+                    out.append(Element(id: 500_000 + out.count, label: t, role: "menu item", ax: c, frame: .zero, pid: app.processIdentifier))
+                }
+                if depth > 0 { walk(c, depth - 1) }
+            }
+        }
+        walk(head, 3)
+        lock.lock(); for e in out { last[e.id] = e }; lock.unlock()
+        return out
+    }
+
+    /// Everything that can be clicked or typed in, named or not, for numbering. The numbers keep working until the next set.
+    static func numbered() throws -> [Element] {
+        let all = try read(unnamed: true).filter { !["text", "image"].contains($0.role) && $0.frame.width > 2 }
+        var taken: [CGRect] = [], out: [Element] = []
+        for e in all where out.count < 200 {
+            // A row and the link inside it share a corner; one number is enough.
+            if taken.contains(where: { abs($0.minX - e.frame.minX) < 9 && abs($0.minY - e.frame.minY) < 9 }) { continue }
+            taken.append(e.frame)
+            out.append(Element(id: 1_000_000 + out.count, label: e.label, role: e.role, ax: e.ax, frame: e.frame, pid: e.pid))
+        }
+        lock.lock(); numbers = Dictionary(uniqueKeysWithValues: out.map { ($0.id, $0) }); lock.unlock()
+        return out
+    }
+
+    /// Selects words in the field being edited, or puts the cursor before or after them.
+    static func select(_ text: String, _ place: String) throws {
+        let app = try front()
+        try Guard.input()
+        guard let f = element(AXUIElementCreateApplication(app.processIdentifier), kAXFocusedUIElementAttribute), attr(f, kAXSubroleAttribute) as? String != "AXSecureTextField",
+              let value = attr(f, kAXValueAttribute) as? String else { throw Fail("Click into some text first") }
+        let found = (value as NSString).range(of: text, options: [.caseInsensitive, .diacriticInsensitive])
+        guard found.location != NSNotFound else { throw Fail("I can't find “\(text.prefix(60))” in this text") }
+        var r = CFRange(location: place == "after" ? found.location + found.length : found.location, length: place == "select" ? found.length : 0)
+        guard let v = AXValueCreate(.cfRange, &r), AXUIElementSetAttributeValue(f, kAXSelectedTextRangeAttribute as CFString, v) == .success else { throw Fail("This app doesn't let me select text") }
     }
 }

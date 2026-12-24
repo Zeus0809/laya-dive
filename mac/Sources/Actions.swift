@@ -5,10 +5,9 @@ import AudioToolbox
 /// Carries out the calls in core/layadive/host.py. Arguments are checked here again: the core is
 /// treated as a caller to be verified, not trusted.
 final class Actions {
-    var confirm: (String) -> Bool = { _ in false }
+    var confirm: (String) -> Bool = { _ in false } { didSet { Guard.ask = confirm } }
     private var apps: [String: URL] = [:]
     private let editors = ["Visual Studio Code", "Cursor", "Xcode", "IntelliJ IDEA", "Zed", "Sublime Text"]
-    static let risky = try! NSRegularExpression(pattern: #"\b(send|delete|remove|erase|buy|pay|purchase|order|checkout|submit|post|publish|transfer|merge|approve|unsubscribe|sign out|log out|empty|discard|reset|uninstall|confirm|deactivate|tweet|donate|withdraw|allow|grant)\b"#, options: .caseInsensitive)
 
     func perform(_ call: String, _ a: [String: Any]) throws -> Any {
         func string(_ k: String) throws -> String {
@@ -33,13 +32,36 @@ final class Actions {
         case "media":
             guard let key = ["playpause": 16, "next": 17, "previous": 18][try string("action")] else { throw Fail("Unknown media action") }
             Keys.special(Int32(key))
-        case "shortcut": try Keys.shortcut(string("name"))
-        case "scroll": try scroll(string("direction"))
+        case "shortcut": try Keys.shortcut(string("name"), times: a["times"] as? Int ?? 1)
+        case "keys":
+            guard let k = a["keys"] as? [String] else { throw Fail("Missing keys") }
+            try Keys.combo(k, times: a["times"] as? Int ?? 1)
+        case "scroll": try scroll(string("direction"), a["amount"] as? Double ?? 1)
+        case "pointer":
+            Overlay.shared.hide()
+            try Pointer.act(string("action"), a["id"] as? Int, a["mods"] as? [String] ?? [])
+        case "move":
+            if let to = a["place"] as? String { try place(to) } else { Pointer.move(a["x"] as? Double ?? 0, a["y"] as? Double ?? 0) }
+        case "drag":
+            Overlay.shared.hide()
+            try Pointer.drag(from: a["source"] as? Int, to: a["target"] as? Int, a["x"] as? Double ?? 0, a["y"] as? Double ?? 0)
+        case "overlay":
+            switch try string("show") {
+            case "numbers":
+                Overlay.shared.hide()
+                let all = try Elements.numbered()
+                Overlay.shared.numbers(all)
+                return all.map { ["id": $0.id, "label": $0.label, "role": $0.role] }
+            case "grid": try Overlay.shared.grid(a["cell"] as? Int)
+            default: Overlay.shared.hide()
+            }
+        case "menu": return try Elements.menu(string("name")).map { ["id": $0.id, "label": $0.label, "role": $0.role] }
+        case "select_text": try Elements.select(string("text"), a["place"] as? String ?? "select")
         case "type_text": try Keys.type(string("text"))
         case "elements": return try Elements.read().map { ["id": $0.id, "label": $0.label, "role": $0.role] }
         case "press":
             guard let id = a["id"] as? Int, let e = Elements.get(id) else { throw Fail("That control is gone") }
-            if Self.risky.firstMatch(in: e.label, range: NSRange(e.label.startIndex..., in: e.label)) != nil, !confirm("Click “\(e.label.prefix(80))”?") { throw Fail("Okay, I didn't click it") }
+            Overlay.shared.hide()
             try Elements.press(e)
         case "confirm": return confirm(String(try string("text").prefix(1500)))
         case "vault_get": return try Vault.get(string("name")) ?? NSNull()
@@ -103,13 +125,10 @@ final class Actions {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         var isDir: ObjCBool = false
         guard url.path == "/Applications" || url.path == home || url.path.hasPrefix(home + "/"), FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) else { throw Fail("I can't find that folder") }
-        if !isDir.boolValue {
-            guard url.path.hasPrefix(home + "/Library/Application Support/LayaDive/reviews/"), url.pathExtension == "md" else { throw Fail("I only open folders") }
-        }
         // Opening an app or a package as if it were a folder would run it.
-        if NSWorkspace.shared.isFilePackage(atPath: url.path) { throw Fail("I only open folders") }
+        if !isDir.boolValue || NSWorkspace.shared.isFilePackage(atPath: url.path) { throw Fail("I only open folders") }
         guard let editor else {
-            guard isDir.boolValue, NSWorkspace.shared.open(url) else { throw Fail("Finder couldn't open it") }
+            guard NSWorkspace.shared.open(url) else { throw Fail("Finder couldn't open it") }
             waitForFront("com.apple.finder")
             return
         }
@@ -123,7 +142,7 @@ final class Actions {
     private func window(_ action: String) throws {
         let app = try Elements.front()
         guard let w = Elements.window(of: app) else { throw Fail("There's no window to move") }
-        if ["left", "right", "top", "bottom", "maximize", "center", "minimize"].contains(action), Elements.attr(w, "AXFullScreen") as? Bool == true {
+        if !["fullscreen", "close", "next"].contains(action), Elements.attr(w, "AXFullScreen") as? Bool == true {
             AXUIElementSetAttributeValue(w, "AXFullScreen" as CFString, kCFBooleanFalse)
             // The window refuses to move until macOS has finished its full-screen animation.
             let end = Date().addingTimeInterval(3)
@@ -161,6 +180,18 @@ final class Actions {
         case "right": set(CGRect(x: area.midX, y: area.minY, width: area.width / 2, height: area.height))
         case "top": set(CGRect(x: area.minX, y: area.minY, width: area.width, height: area.height / 2))
         case "bottom": set(CGRect(x: area.minX, y: area.midY, width: area.width, height: area.height / 2))
+        case "top_left": set(CGRect(x: area.minX, y: area.minY, width: area.width / 2, height: area.height / 2))
+        case "top_right": set(CGRect(x: area.midX, y: area.minY, width: area.width / 2, height: area.height / 2))
+        case "bottom_left": set(CGRect(x: area.minX, y: area.midY, width: area.width / 2, height: area.height / 2))
+        case "bottom_right": set(CGRect(x: area.midX, y: area.midY, width: area.width / 2, height: area.height / 2))
+        case "wider": set(CGRect(x: max(area.minX, now.minX - 80), y: now.minY, width: min(area.width, now.width + 160), height: now.height))
+        case "narrower": set(CGRect(x: now.minX + 80, y: now.minY, width: max(300, now.width - 160), height: now.height))
+        case "taller": set(CGRect(x: now.minX, y: max(area.minY, now.minY - 60), width: now.width, height: min(area.height, now.height + 120)))
+        case "shorter": set(CGRect(x: now.minX, y: now.minY + 60, width: now.width, height: max(200, now.height - 120)))
+        case "next_display":
+            guard areas.count > 1, let i = areas.firstIndex(of: area) else { throw Fail("There's only one display") }
+            let to = areas[(i + 1) % areas.count]
+            set(CGRect(x: to.minX, y: to.minY, width: min(now.width, to.width), height: min(now.height, to.height)))
         case "maximize": set(area)
         case "center": set(CGRect(x: area.minX + area.width * 0.15, y: area.minY + area.height * 0.08, width: area.width * 0.7, height: area.height * 0.84))
         case "minimize":
@@ -179,14 +210,24 @@ final class Actions {
         if !moved { throw Fail("\(app.localizedName ?? "The app") didn't let me move its window") }
     }
 
-    private func scroll(_ direction: String) throws {
+    private func place(_ to: String) throws {
+        guard let s = NSScreen.main?.frame, let top = NSScreen.screens.first?.frame.maxY else { throw Fail("No screen") }
+        let spots: [String: (CGFloat, CGFloat)] = ["center": (0.5, 0.5), "top_left": (0.02, 0.05), "top_right": (0.98, 0.05), "bottom_left": (0.02, 0.95), "bottom_right": (0.98, 0.95),
+                                                   "left": (0.02, 0.5), "right": (0.98, 0.5), "top": (0.5, 0.05), "bottom": (0.5, 0.95)]
+        guard let (x, y) = spots[to] else { throw Fail("Unknown place") }
+        Pointer.place(CGPoint(x: s.minX + s.width * x, y: top - s.maxY + s.height * y))
+    }
+
+    private func scroll(_ direction: String, _ much: Double) throws {
         let app = try Elements.front()
-        let steps: [String: (Int32, Int)] = ["down": (-120, 5), "up": (120, 5), "bottom": (-3000, 25), "top": (3000, 25)]
-        guard let (amount, times) = steps[direction] else { throw Fail("Unknown direction") }
+        let steps: [String: (Int32, Int)] = ["down": (-120, 5), "up": (120, 5), "right": (-120, 4), "left": (120, 4), "bottom": (-3000, 25), "top": (3000, 25)]
+        guard let (amount, base) = steps[direction] else { throw Fail("Unknown direction") }
         guard let w = Elements.window(of: app), let f = Elements.frame(Elements.attr(w, kAXPositionAttribute), Elements.attr(w, kAXSizeAttribute)) else { throw Fail("There's nothing to scroll") }
-        for _ in 0 ..< times {
-            let e = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: amount, wheel2: 0, wheel3: 0)
-            e?.location = CGPoint(x: f.midX, y: f.midY)
+        // Under the pointer when it is over the window, as with a trackpad, so a sidebar can be scrolled too.
+        let over = Pointer.here, sideways = direction == "left" || direction == "right"
+        for _ in 0 ..< max(1, Int(Double(base) * max(0.2, min(much, 10)))) {
+            let e = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: sideways ? 0 : amount, wheel2: sideways ? amount : 0, wheel3: 0)
+            e?.location = f.contains(over) ? over : CGPoint(x: f.midX, y: f.midY)
             e?.postToPid(app.processIdentifier)
             usleep(8000)
         }
@@ -207,6 +248,10 @@ final class Actions {
             var problem: NSDictionary?
             DispatchQueue.main.sync { _ = NSAppleScript(source: "tell application \"System Events\" to tell appearance preferences to set dark mode to \(to)")?.executeAndReturnError(&problem) }
             if problem != nil { throw Fail("I couldn't change the appearance") }
+        case "mission_control", "app_windows", "show_desktop":
+            let config = NSWorkspace.OpenConfiguration()
+            config.arguments = ["mission_control": [], "show_desktop": ["1"], "app_windows": ["2"]][action]!
+            NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: "/System/Applications/Mission Control.app"), configuration: config)
         case "lock": Keys.press(12, [.maskCommand, .maskControl]) // Control-Command-Q
         case "sleep": try tool("/usr/bin/pmset", ["displaysleepnow"])
         case "screenshot":

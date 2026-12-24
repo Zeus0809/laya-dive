@@ -31,7 +31,7 @@ rsync -a "${SKIP[@]}" --exclude=test --exclude=idlelib --exclude=tkinter --exclu
   --exclude=include --exclude=share --exclude='/lib/libtcl*' --exclude='/lib/libtk*' --exclude='/lib/tcl*' --exclude='/lib/tk*' --exclude='/lib/itcl*' --exclude='/lib/thread*' "$PY/" "$R/python/"
 cp -a vendor/llama/llama-server vendor/llama/*.dylib vendor/llama/LICENSE "$R/engines/"
 cp vendor/whisper-src/build/bin/whisper-server "$R/engines/"
-cp models/ggml-base.en.bin models/speaker-campplus-en.onnx "$R/models/"
+cp models/ggml-base.en.bin models/speaker-campplus-en.onnx models/Ternary-Bonsai-2-4B-Q2_0.gguf "$R/models/"
 if [[ -f models/laya-dive-q8.gguf ]]; then cp models/laya-dive-q8.gguf "$R/models/"; else cp models/Laya-Q8_0.gguf "$R/models/"; fi
 xattr -cr "$APP"
 

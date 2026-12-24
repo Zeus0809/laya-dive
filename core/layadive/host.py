@@ -18,7 +18,8 @@ import sys
 import threading
 
 # Everything the core may ask for. The host refuses any other call, checks every argument again,
-# and has no call that runs a shell command, a script or an arbitrary key press.
+# and has no call that runs a shell command or a script. It decides by itself what is off limits and what
+# needs a yes from the user first, whoever asks.
 CALLS = {
     "list_apps": "-> [{name, id, running}]",
     "frontmost": "-> {name, id, title}",
@@ -26,11 +27,18 @@ CALLS = {
     "quit_app": "id; asks the app to quit, never forces it",
     "open_path": "path[, app]; an existing folder, or a project folder opened in an editor",
     "open_url": "url; http and https only",
-    "window": "action: left right top bottom maximize center minimize close fullscreen next",
-    "system": "action[, value]: volume mute unmute volume_up volume_down dark light toggle_dark lock sleep screenshot brightness_up brightness_down",
+    "window": "action: left right top bottom top_left top_right bottom_left bottom_right wider narrower taller shorter next_display maximize center minimize close fullscreen next",
+    "system": "action[, value]: volume mute unmute volume_up volume_down dark light toggle_dark lock sleep screenshot brightness_up brightness_down mission_control show_desktop app_windows",
     "media": "action: playpause next previous",
-    "shortcut": "name: one of a fixed list (copy, paste, undo, ...)",
-    "scroll": "direction: up down top bottom[, amount]",
+    "shortcut": "name[, times]: one of a fixed list (copy, line_end, new_folder, ...), so each system can use its own keys",
+    "keys": "keys[, times]: any combination, the key last: [cmd, shift, t]",
+    "pointer": "action: click double triple right middle hover hold down up[, id][, mods]; without an id, where the pointer is",
+    "move": "x, y in points, or place: center left top_right ...",
+    "drag": "target or x, y[, source]; ids from elements; without a source, from where the pointer is",
+    "overlay": "show: numbers (-> the numbered elements, in order), grid[, cell 1-9 to close in on], none",
+    "menu": "name -> [{id, label, role}] of one menu in the menu bar",
+    "select_text": "text, place: select before after; in the field being edited",
+    "scroll": "direction: up down left right top bottom[, amount]; 1 is a normal swipe",
     "type_text": "text",
     "elements": "-> [{id, label, role}] of the front window",
     "press": "id from the last elements call; the host itself asks the user first if the label is risky",

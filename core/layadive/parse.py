@@ -9,9 +9,10 @@ LEAD = re.compile(
 )
 TAIL = re.compile(r"(?:[\s,]*\b(?:please|for me|right now|now|thanks|thank you|real quick)\b)+[\s.!?]*$", re.I)
 VERB = (
-    r"(?:open|launch|start|close|quit|exit|kill|switch|go|take|show|bring|pull|fetch|check|checkout|review|search|google|look|find|move|"
+    r"(?:open|launch|start|close|quit|exit|kill|switch|go|take|show|hide|bring|pull|check|search|google|look|find|move|drag|drop|hover|release|highlight|delete|"
+    r"(?:right|double|triple|middle|command|shift|option|control)[ -]?click|"
     r"put|snap|make|maximi[sz]e|minimi[sz]e|turn|set|mute|unmute|lock|click|press|tap|hit|select|type|write|enter|scroll|copy|paste|undo|"
-    r"redo|save|play|pause|skip|resume|poll|tell|summari[sz]e|navigate|visit|load|run|git|sync|update|list|give)"
+    r"redo|save|play|pause|skip|resume|navigate|visit|load|run|give)"
 )
 SPLIT = re.compile(rf"\s*(?:[,;.]\s*(?:and\s+)?then\s+|\s+and\s+then\s+|\s+then\s+|[,;.]\s+(?:and\s+)?(?={VERB}\b)|\s+and\s+(?={VERB}\b))", re.I)
 DICTATION = re.compile(r"^(?:type|write|enter|dictate|insert)\b", re.I)
@@ -23,8 +24,9 @@ MISHEARD = [
     (re.compile(r"^(?:quick|quid|quits|quite)\s+(?=\w)", re.I), "quit "),
     (re.compile(r"^(?:clothes|clause|closed)\s+(?=\w)", re.I), "close "),
     (re.compile(r"^(?:opened|opening|hoping)\s+(?=\w)", re.I), "open "),
-    (re.compile(r"^(?:poll|pool|pulled)\s+(?=the\b|from\b|latest\b|remote\b)", re.I), "pull "),
-    (re.compile(r"\b(?:p\.? ?r\.?|peer)(?=\s+(?:number\s+)?(?:\d|one|two|three|four|five|six|seven|eight|nine|ten)|$)", re.I), "PR"),
+    # One movement said as two: "hold shift and click", "drag it and drop it on".
+    (re.compile(r"\bhold(?: down)?(?: the)? (command|shift|option|control)(?: key)?(?: and|,) (?=(?:\w+[ -])?click)", re.I), r"\1 "),
+    (re.compile(r"^(drag .+?)(?: and|,) drop (?:it |them )?(?:on ?to|into|on|in|to) ", re.I), r"\1 to "),
 ]
 
 
@@ -70,6 +72,8 @@ SEARCH = re.compile(
 SEARCH_TAIL = re.compile(r"\s+(?:on (?:google|the web|the internet)|online|in the browser)$", re.I)
 TYPE = re.compile(r"^(?:type(?: out| in)?|write(?: down| out)?|enter|dictate|insert|put(?: in)?|fill in|say)(?: the (?:words?|text|following))?[\s:,]+", re.I)
 CLICK = re.compile(r"^(?:click(?: on)?|press(?: on)?|tap(?: on)?|hit|select|choose|push|pick|tick|activate|use|check|go into|open|go to)\s+(?:the\s+|on\s+)?", re.I)
+# Words that can only mean a control. "press" and "hit" also go with keys and media, which `exact` has already taken.
+CLICK_ONLY = re.compile(r"^(?:click|tap)\b|^(?:press|hit|push)\b.*\b(?:button|link|icon|tab|checkbox|menu item)$", re.I)
 CLICK_TAIL = re.compile(r"\s+(?:button|link|icon|tab|menu item|checkbox|option|field|item)$", re.I)
 NOUN_TAIL = re.compile(
     r"\s+(?:apps?|applications?|folder|directory|website|web ?site|web ?page|page|project|repo(?:sitory)?|codebase|code|program|"
@@ -146,6 +150,9 @@ WINDOW = _table(
     (r"maximi[sz]e|fill|(?:whole|entire) screen|full size|enlarge|bigger|expand|as big", "maximize"),
     (r"minimi[sz]e|hide|tuck|out of the way|\baway\b", "minimize"),
     (r"cent(?:er|re)|middle", "center"),
+    (r"(?:top|upper) ?-?left", "top_left"), (r"(?:top|upper) ?-?right", "top_right"), (r"(?:bottom|lower) ?-?left", "bottom_left"), (r"(?:bottom|lower) ?-?right", "bottom_right"),
+    (r"(?:other|next|second) (?:display|screen|monitor)", "next_display"),
+    (r"wider", "wider"), (r"narrower", "narrower"), (r"taller", "taller"), (r"shorter", "shorter"),
     (r"\bleft\b", "left"), (r"\bright\b", "right"), (r"\btop\b|\bupper\b", "top"), (r"\bbottom\b|\blower\b", "bottom"),
     (r"next window|switch windows?|other window", "next"),
     (r"\bclose\b", "close"),
@@ -221,4 +228,3 @@ NO = re.compile(r"^(?:no|nope|cancel|stop|don't|do not|never ?mind|abort)\b", re
 # How Whisper writes the wake word. Only used in hands-free mode.
 WAKE = re.compile(r"^\W*(?:(?:hey|ok|okay)\W+)?(?:computer|laya|leia|layla|leya)\b[\s,.!:]*", re.I)
 STOP = re.compile(r"^(?:stop|cancel|abort|never ?mind|halt|forget it)$", re.I)
-SWITCH = re.compile(r"^(?:switch(?: over)?(?: to)?|check ?out|go to|change to) (.+)$", re.I)

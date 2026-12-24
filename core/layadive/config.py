@@ -16,7 +16,7 @@ def data_dir():
     d = base / "LayaDive"
     d.mkdir(parents=True, exist_ok=True)
     if os.name == "posix":
-        os.chmod(d, 0o700)  # voice profile and reviews are nobody else's business
+        os.chmod(d, 0o700)  # nobody else's business
     return d
 
 
@@ -24,7 +24,7 @@ DEFAULTS = {
     "project_roots": [],  # extra folders to look for projects in
     "editor": "Visual Studio Code",
     "speech_model": "ggml-base.en.bin",
-    "writer_model": "qwen2.5:7b",  # an installed Ollama model, read directly from disk
+    "writer_model": "Ternary-Bonsai-2-4B-Q2_0.gguf",  # splits up long goals; the name of an installed Ollama model works too
     "speak_replies": True,
 }
 

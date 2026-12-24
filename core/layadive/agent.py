@@ -1,7 +1,7 @@
 """Decides what each spoken step means and has the host do it.
 
 Code works out the facts (which apps, projects and controls exist, and what the words could refer
-to). Laya picks between the possibilities. The writer model is only used for reviews and for
+to). Laya picks between the possibilities. The writer model is only used for
 splitting up long goals, and what it proposes goes through the same narrow set of actions.
 """
 
@@ -11,7 +11,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 
-from . import dev, facts, match, parse
+from . import facts, hands, match, parse
 from .engines import EngineError
 from .host import HostError
 from .intents import element_request, intent_request
@@ -41,10 +41,10 @@ class Agent:
     def __init__(self, host, engines, config, voice=None):
         self.host, self.engines, self.config, self.voice = host, engines, config, voice
         self.apps, self.projects, self.folders = [], {}, {}
-        self.project = None
         self.cancelled = threading.Event()
         self.refreshed = 0.0
         self._ahead = None
+        self.numbers = None  # ids by spoken number while numbers are on screen, or "grid"
 
     # Facts
 
@@ -113,7 +113,7 @@ class Agent:
                 now = time.monotonic()
                 self.host.status("done", done, say=action.say, ms=round((now - (started if i == 0 else t)) * 1000), decide_ms=round((decided - t) * 1000), step=i + 1, of=len(steps))
                 results.append((step, action, done))
-            except (Unclear, HostError, EngineError, dev.ToolError) as e:
+            except (Unclear, HostError, EngineError) as e:
                 self.host.status("error", str(e))
                 results.append((step, None, str(e)))
                 break  # later steps usually depend on this one
@@ -134,11 +134,21 @@ class Agent:
         return self.engines.decide(intent_request(step))["intent"]
 
     def resolve(self, step, first=True):
+        if self.numbers:
+            n = hands.spoken_number(step)
+            if n is not None:
+                return self._numbered(n, step)
         known = parse.exact(step)
         if known:
             return self._simple(*known)
-        if self._names_branch(step):
-            return self._git(step)
+        said = hands.read(step)
+        if said:
+            action = self._by_hand(step, *said)
+            if action:
+                return action
+        if parse.CLICK_ONLY.match(step):
+            self._ahead = None
+            return self._click(step)
         # Reading the screen takes as long as deciding, so when a click is likely both start at once.
         self._ahead = self._prefetch() if parse.CLICK.match(step) else None
         ranked = list(self.intent(step).items())
@@ -264,14 +274,50 @@ class Agent:
             raise Unclear("Type what?")
         return Action("type_text", "Typed it", {"text": text})
 
-    def _click(self, step):
-        heard = parse.target_click(step)
-        items = [e for e in self._elements() if e.get("label")]
+    def _numbered(self, n, step):
+        if self.numbers == "grid":
+            return Action("overlay", "Say another number, or “click”", {"show": "grid", "cell": n})
+        if not 1 <= n <= len(self.numbers):
+            raise Unclear(f"There's no number {n}")
+        return Action("press", f"Clicked {n}", {"id": self.numbers[n - 1]})
+
+    def _by_hand(self, step, call, args, label):
+        """Finds the controls that a spoken key press or pointer movement names."""
+        if call == "menu":
+            items = self._elements()
+            menu = next((e for e in items if e["role"] == "menu" and match.score(args["name"], e["label"]) > 0.85), None)
+            if not menu:
+                return None  # not a menu here: "open the lunch menu" is a search or a link
+            if "item" not in args:
+                return Action("press", f"Opened {menu['label']}", {"id": menu["id"]})
+            found = self._find(step, args["item"], self.host.call("menu", name=menu["label"]))
+            return Action("press", f"Chose {found['label'][:60]}", {"id": found["id"]})
+        args = dict(args)
+        spots = {"pointer": ["target"], "drag": ["source", "target"]}.get(call, [])
+        named = [k for k in spots if k in args]
+        if named:
+            n = {k: hands.spoken_number(args[k]) if isinstance(self.numbers, list) else None for k in named}
+            items = [e for e in self._elements() if e.get("label")] if any(v is None for v in n.values()) else []
+            for k in named:
+                words = args.pop(k)
+                if n[k] is not None:
+                    if not 1 <= n[k] <= len(self.numbers):
+                        raise Unclear(f"There's no number {n[k]}")
+                    args["id" if call == "pointer" else k] = self.numbers[n[k] - 1]
+                elif not (call == "drag" and k == "source" and hands.HERE.match(words)):
+                    args["id" if call == "pointer" else k] = self._find(step, parse.target_click("click " + words), items)["id"]
+        return Action(call, label, args)
+
+    def _find(self, step, heard, items):
         if not items:
             raise Unclear("I can't read any controls in this window")
         item = self.choose(step, heard, items)
         if not item:
             raise Unclear(f"I can't see “{heard}” on screen")
+        return item
+
+    def _click(self, step):
+        item = self._find(step, parse.target_click(step), [e for e in self._elements() if e.get("label")])
         return Action("press", f"Clicked {item['label'][:60]}", {"id": item["id"]})
 
     def _prefetch(self):
@@ -321,46 +367,11 @@ class Agent:
         said = dict(near)[options[key]]
         return by_label[options[key]] if p >= SURE and said >= 0.45 else None
 
-    def _repo(self):
-        if self.project:
-            return self.project
-        title = self.host.call("frontmost").get("title") or ""
-        name = next((n for n in sorted(self.projects, key=len, reverse=True) if n.lower() in title.lower()), None)
-        if not name:
-            raise Unclear("Open a project first, so I know which repository you mean")
-        self.project = self.projects[name]
-        return self.project
-
-    def _in_repo(self, step):
-        """"pull the latest in my website project" names the repository itself."""
-        m = re.search(r"\b(?:in|for|of|on)\s+(?:the |my )?(.+?)(?:\s+(?:project|repo|repository))?$", step, re.I)
-        if m:
-            name, s = self._pick(m.group(1), list(self.projects), 0.85)
-            if name:
-                self.project = self.projects[name]
-        return self._repo()
-
-    def _names_branch(self, step):
-        """"switch to X" can mean an app, a project or a branch. What exists settles it, not a guess."""
-        m = parse.SWITCH.match(step)
-        if not m:
-            return False
-        if re.search(r"\bbranch\b", step, re.I):
-            return True
-        if not self.project:
-            return False
-        try:
-            branch = self._pick(m.group(1), dev.branches(self.project), 0.9)[1]
-        except dev.ToolError:
-            return False
-        others = [a["name"] for a in self.apps] + list(self.projects) + list(facts.SITES)
-        return branch > self._pick(m.group(1), others)[1]
-
     def _git(self, step):
-        return Action("git", "Git", {"cwd": self._in_repo(step), "text": step}, say=True)
+        """Laya was trained to tell these apart, so they are recognised and declined, not mistaken for something else."""
+        raise Unclear("I only control your Mac. I don't run Git or review pull requests")
 
-    def _review_pr(self, step):
-        return Action("review_pr", "Review", {"cwd": self._in_repo(step), "text": step}, say=True)
+    _review_pr = _git
 
     def _task(self, step):
         return Action("task", "Plan", {"goal": step})
@@ -369,21 +380,20 @@ class Agent:
 
     def perform(self, action, step):
         kind, a = action.kind, action.args
-        if kind == "git":
-            self.host.status("working", "Running git")
-            return dev.git(a["text"], a["cwd"])
-        if kind == "review_pr":
-            text, path = dev.review(a["text"], a["cwd"], self.engines, self.config.dir / "reviews", lambda s: self.host.status("working", s))
-            if path:
-                self.host.call("open_path", path=path, app=self.config["editor"])
-            return text
         if kind == "task":
             return self.plan(a["goal"])
         if kind == "open_project":
-            self.project = a["path"]
             self.host.call("open_path", **a)
             return None
-        self.host.call(kind, timeout=40 if kind == "press" else 12, **a)
+        # Anything the host may have to ask about first gets as long as the question stays open.
+        slow = kind in ("press", "pointer", "drag", "keys", "shortcut", "type_text")
+        out = self.host.call(kind, timeout=40 if slow else 12, **a)
+        if kind == "overlay":
+            self.numbers = [e["id"] for e in out] if a["show"] == "numbers" else "grid" if a["show"] == "grid" else None
+            if self.numbers == []:
+                raise Unclear("I can't find anything to number here")
+        elif kind in ("press", "pointer", "drag", "open_app", "open_url", "open_path", "quit_app") and a.get("action") != "hover":
+            self.numbers = None
         if kind in ("open_app", "quit_app"):
             for app in self.apps:
                 if app["id"] == a["id"]:
@@ -391,9 +401,10 @@ class Agent:
         return None
 
     PLANNER = (
-        "Split the user's goal into short spoken commands for a Mac. Use only these forms: 'open <app>', 'go to <website>', "
-        "'search for <words>', 'click <visible label>', 'type <text>', 'press enter', 'scroll down', 'new tab', 'open the <name> project'. "
-        "At most 8 steps, in order. Return no steps if the goal cannot be done this way."
+        "Split the user's goal into short spoken commands for a Mac. Write every step like one of these examples: 'open Safari', "
+        "'go to github.com', 'search for pasta recipes', 'click Sign in', 'type hello', 'press enter', 'scroll down', 'new tab'. "
+        "Only when the user says project: 'open the website project'. At most 8 steps, in order, using the user's own words and "
+        "adding nothing they didn't ask for. If it is not something done on a computer, return no steps."
     )
     PLAN_KINDS = {"open_app", "open_path", "open_url", "open_project", "press", "type_text", "scroll", "shortcut", "window"}
 

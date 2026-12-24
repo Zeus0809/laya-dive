@@ -14,7 +14,10 @@ It sends and receives JSON lines on the core's stdin and stdout. `mac/Sources` i
 | Call | macOS uses | Likely Windows equivalent |
 |---|---|---|
 | `elements`, `press`, `window` | Accessibility API | UI Automation |
-| `type_text`, `shortcut`, `media` | CGEvent | SendInput |
+| `type_text`, `shortcut`, `keys`, `media` | CGEvent | SendInput; `shortcut` names use Windows' own keys |
+| `pointer`, `move`, `drag`, `scroll` | CGEvent | SendInput |
+| `overlay` | a transparent panel | a layered, click-through window |
+| `menu`, `select_text` | Accessibility API | UI Automation (ExpandCollapse, TextPattern) |
 | `list_apps`, `open_app` | app bundles, NSWorkspace | Start menu entries, ShellExecute |
 | `quit_app` | terminate request | WM_CLOSE, never TerminateProcess |
 | `system` | CoreAudio, System Events | Core Audio (IAudioEndpointVolume), registry theme key |
@@ -24,6 +27,8 @@ Rules a host must keep, because the core relies on them:
 
 - check every argument again and refuse any call not in the list
 - ask the user before pressing a control whose label matches the risky words
+- refuse the places listed under "Never" in `docs/SECURITY.md`, and their Windows counterparts (Credential Manager, UAC, Windows Security, Disk Management)
+- never let a click or key press answer the host's own question
 - accept a spoken yes only from audio recorded after the question appeared
 - strip line breaks from typed text, and never type into a password field
 

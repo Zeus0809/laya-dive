@@ -16,7 +16,7 @@ from pathlib import Path
 
 LOGS = Path.home() / "Library/Logs/LayaDive"
 LESSON = ["Open Safari and go to GitHub", "Close this window please", "Search for the weather this weekend",
-          "Pull the latest changes from the main branch", "Turn the volume down a little", "Review the newest pull request"]  # fmt: skip
+          "Put this window on the left half", "Turn the volume down a little", "Click the search field and type hello"]  # fmt: skip
 
 
 def speak(text, voice, n):

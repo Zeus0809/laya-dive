@@ -15,7 +15,7 @@ class FakeHost:
             return [{"name": n, "id": "id." + n, "running": n in ("Safari", "Telegram", "Microsoft Word")} for n in names]
         if name == "frontmost":
             return {"name": "Safari", "id": "id.Safari", "title": "agent.py — laya-dive"}
-        if name == "elements":
+        if name in ("elements", "menu") or (name == "overlay" and args["show"] == "numbers"):
             return self.elements
         if name == "confirm":
             return self.confirm

@@ -12,15 +12,27 @@ into text. Nothing you say or have on screen is sent to any server.
 |---|---|
 | Apps and folders | "open Safari", "quit Notes", "open my downloads folder" |
 | Web | "go to GitHub", "search for the weather in Berlin" |
-| Screen | "click Learn more", "scroll down", "type see you at six" |
-| Windows and tabs | "put this window on the left", "maximize", "new tab", "undo" |
+| Screen | "click Learn more", "scroll down a little", "type see you at six" |
+| Any key | "press command shift T", "option left three times", "press F5" |
+| Any click | "double click the report", "right click", "command click the first link", "press and hold Record" |
+| Mouse | "hover over Help", "drag the report to Archive", "move the mouse left 50", "grab it", "let go" |
+| Text | "select the word hello", "delete the last word", "go to the end of the line", "new line" |
+| Menus | "open the File menu", "choose Export from the File menu" |
+| Gestures | "mission control", "show the desktop", "next desktop", "switch app", "zoom in" |
+| Files | "new folder", "go up a folder", "move this file to the trash" (asks first) |
+| Windows and tabs | "put this window on the left", "top right corner", "make it wider", "maximize", "new tab", "undo" |
 | Mac | "volume 20 percent", "mute", "dark mode", "lock the screen", "next song" |
-| Code | "open the website project", "pull the latest changes", "switch to the login branch", "git status" |
-| Pull requests | "review the latest pull request", "review pull request 12" |
-| Several at once | "open the website project and then pull the latest changes" |
+| Projects | "open the website project" (in VS Code) |
+| Several at once | "open Safari and go to GitHub" |
+
+**When something has no name**, say "show numbers" and then the number, or "right click 12". For a spot that isn't a
+control at all, say "show grid", close in with numbers from 1 to 9, then "click", "right click" or "grab it".
+
+The aim is that anything you can do with the keyboard and trackpad can be said, except what could harm the Mac:
+passwords, security settings, disks and macOS's own permission questions are off limits, and risky steps ask first.
 
 Longer goals are first split into steps by a local language model, and you are shown the steps before
-anything happens. Reviews are saved as files and opened in VS Code. They are never posted.
+anything happens.
 
 Commands are in English.
 
@@ -28,7 +40,7 @@ Commands are in English.
 
 You need an Apple silicon Mac with macOS 14 or later, Xcode, and [uv](https://docs.astral.sh/uv/).
 
-    scripts/setup-mac.sh     # downloads about 800 MB, each file checked against a known checksum
+    scripts/setup-mac.sh     # downloads about 2 GB, each file checked against a known checksum
     scripts/build-mac.sh     # builds, signs and installs ~/Applications/LayaDive.app
     open ~/Applications/LayaDive.app
 
@@ -37,8 +49,6 @@ You need an Apple silicon Mac with macOS 14 or later, Xcode, and [uv](https://do
    Until you do this, it obeys anyone who holds the key.
 
 A free Apple Development certificate (Xcode > Settings > Accounts) keeps the permissions across rebuilds.
-Pull requests need the [GitHub CLI](https://cli.github.com), signed in. Reviews and long goals need
-`ollama pull qwen2.5:7b`. Ollama itself doesn't have to be running.
 
 **Hands-free mode** is off by default. Turn it on in the menu and start with "Computer, …". It keeps the
 microphone on and works only once your voice is taught. Approving a question still needs the key.
@@ -56,11 +66,9 @@ Measured on an M2 MacBook Pro with 24 GB, from releasing the key to the action b
 | Open an app, spoken | 0.2 to 0.5 s, longer when the app itself starts slowly |
 | Click something in Chrome | 0.13 s once the words are known |
 | Open a project in VS Code | 0.45 s once the words are known |
-| `git pull` / switch branch | 0.2 s / 0.1 s, plus the network |
-| Review a small pull request | first feedback in 0.8 s, finished in 7.6 s |
 
-Turning speech into text adds about 0.1 to 0.15 s. The app uses about 1.2 GB of memory, and about 5 GB
-more while the review model is loaded. That model is unloaded after ten idle minutes.
+Turning speech into text adds about 0.1 to 0.15 s. The app uses about 1.2 GB of memory, and about 2 GB
+more while the planning model is loaded. That model is unloaded after ten idle minutes.
 
 ## Settings
 
@@ -68,12 +76,15 @@ more while the review model is loaded. That model is unloaded after ten idle min
 
     {"project_roots": ["/path/to/more/projects"], "editor": "Visual Studio Code", "writer_model": "qwen2.5:7b"}
 
+`writer_model` splits up long goals. The default is [Ternary Bonsai 4B](https://huggingface.co/prism-ml/Ternary-Bonsai-2-4B-gguf),
+built into the app. The name of any model installed with Ollama works too.
+
 ## How it is put together
 
-- `core/` is the shared part, in Python: understanding commands, choosing actions, Git, reviews, the voice check.
+- `core/` is the shared part, in Python: understanding commands, choosing actions, the voice check.
 - `mac/` is the Mac part, in Swift: microphone, key, screen, permissions, asking you.
 - `windows/` describes what a Windows part must provide. **It isn't built yet**, and nothing here has been run on Windows.
-- `training/` fine-tunes Laya on spoken commands. `evals/` scores it.
+- `training/` fine-tunes Laya on spoken commands. `evals/` scores it and the planning model.
 
 The two parts talk over a private pipe using the short list of calls in `core/layadive/host.py`.
 

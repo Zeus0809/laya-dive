@@ -1,30 +1,64 @@
 import AppKit
 import Carbon.HIToolbox
 
-/// Key presses. Only the named shortcuts below exist; nothing can ask for an arbitrary key.
+/// Key presses. Every one goes through Guard first.
 enum Keys {
-    private static let named: [String: (String, CGEventFlags)] = [
-        "copy": ("c", .maskCommand), "paste": ("v", .maskCommand), "cut": ("x", .maskCommand), "undo": ("z", .maskCommand),
-        "redo": ("z", [.maskCommand, .maskShift]), "select_all": ("a", .maskCommand), "save": ("s", .maskCommand),
-        "new_tab": ("t", .maskCommand), "close_tab": ("w", .maskCommand), "reopen_tab": ("t", [.maskCommand, .maskShift]),
-        "refresh": ("r", .maskCommand), "new_window": ("n", .maskCommand), "new": ("n", .maskCommand), "find": ("f", .maskCommand),
-        "print": ("p", .maskCommand), "zoom_in": ("+", .maskCommand), "zoom_out": ("-", .maskCommand), "bold": ("b", .maskCommand),
-        "back": ("[", .maskCommand), "forward": ("]", .maskCommand),
+    /// Plain-word shortcuts and the keys macOS uses for them. Several combinations are pressed one after another.
+    private static let named: [String: [String]] = [
+        "copy": ["cmd c"], "paste": ["cmd v"], "cut": ["cmd x"], "undo": ["cmd z"], "redo": ["cmd shift z"], "select_all": ["cmd a"], "save": ["cmd s"],
+        "new_tab": ["cmd t"], "close_tab": ["cmd w"], "reopen_tab": ["cmd shift t"], "next_tab": ["ctrl tab"], "previous_tab": ["ctrl shift tab"],
+        "refresh": ["cmd r"], "new_window": ["cmd n"], "new": ["cmd n"], "find": ["cmd f"], "find_next": ["cmd g"], "print": ["cmd p"], "address_bar": ["cmd l"],
+        "zoom_in": ["cmd +"], "zoom_out": ["cmd -"], "zoom_reset": ["cmd 0"], "bold": ["cmd b"], "italic": ["cmd i"], "underline": ["cmd u"], "settings": ["cmd ,"],
+        "back": ["cmd ["], "forward": ["cmd ]"], "enter": ["enter"], "escape": ["escape"], "space": ["space"], "tab": ["tab"], "delete": ["delete"],
+        "line_start": ["cmd left"], "line_end": ["cmd right"], "text_start": ["cmd up"], "text_end": ["cmd down"], "word_left": ["alt left"], "word_right": ["alt right"],
+        "select_word_left": ["alt shift left"], "select_word_right": ["alt shift right"], "select_to_line_start": ["cmd shift left"], "select_to_line_end": ["cmd shift right"],
+        "select_to_start": ["cmd shift up"], "select_to_end": ["cmd shift down"], "select_line": ["cmd left", "cmd shift right"],
+        "delete_word": ["alt delete"], "delete_line": ["cmd left", "cmd shift right", "delete"], "new_line": ["shift enter"],
+        "hide_app": ["cmd h"], "hide_others": ["cmd alt h"], "switch_app": ["cmd tab"], "spotlight": ["cmd space"], "next_space": ["ctrl right"], "previous_space": ["ctrl left"],
+        "emoji": ["ctrl cmd space"], "look_up": ["ctrl cmd d"], "force_quit_menu": ["cmd alt escape"],
+        "new_folder": ["cmd shift n"], "get_info": ["cmd i"], "duplicate": ["cmd d"], "trash": ["cmd delete"], "empty_trash": ["cmd shift delete"], "folder_up": ["cmd up"], "hidden_files": ["cmd shift ."],
     ]
-    private static let fixed: [String: (Int, CGEventFlags)] = [
-        "enter": (kVK_Return, []), "escape": (kVK_Escape, []), "space": (kVK_Space, []), "tab": (kVK_Tab, []), "delete": (kVK_Delete, []),
-        "next_tab": (kVK_Tab, .maskControl), "previous_tab": (kVK_Tab, [.maskControl, .maskShift]),
-    ]
+    private static let finder: Set<String> = ["new_folder", "get_info", "duplicate", "trash", "empty_trash", "folder_up", "hidden_files"]
+    /// Arrows and the keys behind fn carry these flags on a real keyboard, and macOS ignores some shortcuts without them.
+    private static let arrow: CGEventFlags = [.maskSecondaryFn, .maskNumericPad]
+    private static let codes: [String: (Int, CGEventFlags)] = {
+        var c: [String: (Int, CGEventFlags)] = [
+            "enter": (kVK_Return, []), "escape": (kVK_Escape, []), "space": (kVK_Space, []), "tab": (kVK_Tab, []), "delete": (kVK_Delete, []),
+            "left": (kVK_LeftArrow, arrow), "right": (kVK_RightArrow, arrow), "up": (kVK_UpArrow, arrow), "down": (kVK_DownArrow, arrow),
+            "home": (kVK_Home, .maskSecondaryFn), "end": (kVK_End, .maskSecondaryFn), "page_up": (kVK_PageUp, .maskSecondaryFn), "page_down": (kVK_PageDown, .maskSecondaryFn),
+            "forward_delete": (kVK_ForwardDelete, .maskSecondaryFn),
+        ]
+        for (i, k) in [kVK_F1, kVK_F2, kVK_F3, kVK_F4, kVK_F5, kVK_F6, kVK_F7, kVK_F8, kVK_F9, kVK_F10, kVK_F11, kVK_F12].enumerated() { c["f\(i + 1)"] = (k, .maskSecondaryFn) }
+        return c
+    }()
 
-    static func shortcut(_ name: String) throws {
-        if let (code, flags) = fixed[name] { press(CGKeyCode(code), flags); return }
-        // Safari and Finder have no key for "back" on layouts without brackets; the arrow works everywhere.
-        if name == "back" || name == "forward", named[name].flatMap({ keyCode($0.0) }) == nil {
-            press(CGKeyCode(name == "back" ? kVK_LeftArrow : kVK_RightArrow), .maskCommand); return
+    static func shortcut(_ name: String, times: Int = 1) throws {
+        guard let combos = named[name] else { throw Fail("I don't know that shortcut") }
+        if finder.contains(name), try Elements.front().bundleIdentifier != "com.apple.finder" { throw Fail("Open Finder first") }
+        for _ in 0 ..< max(1, min(times, 30)) {
+            for c in combos {
+                // Safari and Finder have no key for "back" on layouts without brackets; the arrow works everywhere.
+                if name == "back" || name == "forward", keyCode(name == "back" ? "[" : "]") == nil { try combo(["cmd", name == "back" ? "left" : "right"]) }
+                else { try combo(c.split(separator: " ").map(String.init)) }
+            }
         }
-        guard let (char, flags) = named[name] else { throw Fail("I don't know that shortcut") }
-        guard let (code, extra) = keyCode(char) else { throw Fail("Your keyboard layout has no key for that") }
-        press(code, flags.union(extra))
+    }
+
+    /// Any combination, the key last: ["cmd", "shift", "t"].
+    static func combo(_ keys: [String], times: Int = 1) throws {
+        guard let key = keys.last, keys.count <= 5 else { throw Fail("No key") }
+        let mods = Set(keys.dropLast())
+        var flags = CGEventFlags(try mods.map { m in guard let f = Pointer.flags[m] else { throw Fail("I don't know the key \(m)") }; return f })
+        let code: CGKeyCode
+        if let (c, extra) = codes[key] { code = CGKeyCode(c); flags.formUnion(extra) }
+        else if key.count == 1, let (c, extra) = keyCode(key) { code = c; flags.formUnion(extra) }
+        else { throw Fail("Your keyboard has no key for that") }
+        for i in 0 ..< max(1, min(times, 30)) {
+            if i > 0 { usleep(25000) }
+            try Guard.keys(mods, key) // every time: one yes is for one press, and the first may have changed what is in front
+            press(code, flags)
+        }
+        usleep(8000)
     }
 
     static func press(_ code: CGKeyCode, _ flags: CGEventFlags) {
@@ -58,6 +92,7 @@ enum Keys {
 
     static func type(_ text: String) throws {
         if IsSecureEventInputEnabled() { throw Fail("A password field is active, so I won't type") }
+        try Guard.input()
         // A line break would press Return, which sends messages and submits forms.
         let clean = text.unicodeScalars.map { CharacterSet.controlCharacters.contains($0) || CharacterSet.newlines.contains($0) ? " " : String($0) }.joined()
         let units = Array(String(clean.prefix(4000)).utf16)

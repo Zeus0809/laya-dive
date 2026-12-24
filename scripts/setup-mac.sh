@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Fetches everything LayaDive needs into vendor/ and models/, checking each file's SHA-256 before use.
 #
-#   scripts/setup-mac.sh              about 800 MB; enough to build the app
+#   scripts/setup-mac.sh              about 2 GB; enough to build the app
 #   scripts/setup-mac.sh --training   also what fine-tuning Laya needs (another 900 MB plus PyTorch)
 #
 # Needs Xcode (or its command line tools) and uv (https://docs.astral.sh/uv/). Installs nothing outside this folder.
@@ -36,6 +36,7 @@ GH=https://github.com
 fetch $HF/ggml-org/Laya-GGUF/resolve/main/Laya-Q8_0.gguf models/Laya-Q8_0.gguf ac6a51fd7a7907bc9dd61e85f7e6b989f57a635e2232a8f0345f5c51ca6cb3ea
 fetch $HF/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin models/ggml-base.en.bin a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002
 fetch "$GH/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/wespeaker_en_voxceleb_CAM%2B%2B_LM.onnx" models/speaker-campplus-en.onnx 0be5daa2973ccf935ff75016ac908e78a2b8bba6b0d92a4d51474a6f4e767704
+fetch $HF/prism-ml/Ternary-Bonsai-2-4B-gguf/resolve/main/Ternary-Bonsai-2-4B-Q2_0.gguf models/Ternary-Bonsai-2-4B-Q2_0.gguf 64a5183b44921bdb5ac4a6f5f92007821d6ebe5c66997d3c147fd214ab9433d4
 unpack $GH/ggml-org/llama.cpp/releases/download/b13688/llama-b13688-bin-macos-arm64.tar.gz e289ee44d500ea09bd138f5fda4d3e7192b8a68c66f40e2cfce24e702cc2bfd6 vendor/llama
 
 if [[ ! -x vendor/whisper-src/build/bin/whisper-server ]]; then

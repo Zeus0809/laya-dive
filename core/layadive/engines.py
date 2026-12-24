@@ -1,4 +1,4 @@
-"""The local model servers: Laya (decisions), Whisper (speech) and a writer (reviews, planning).
+"""The local model servers: Laya (decisions), Whisper (speech) and a writer (planning).
 
 Each is a child process on 127.0.0.1 with a random port. The llama.cpp ones also get a random key
 per launch, because a web page in the user's browser can reach localhost. Nothing leaves the machine.
@@ -134,7 +134,13 @@ class Engines:
         return [str(self.engine_dir / f"whisper-server{EXE}"), "-m", str(model), "--host", "127.0.0.1", "--port", str(port), "-t", "4", "-nt", "--request-path", self.whisper.prefix]
 
     def _writer_args(self, port):
-        return [*self._llama(port), "-m", str(ollama_model(self.config["writer_model"])), "-c", "16384", "-np", "1"]
+        # Without --cache-ram 0 the server keeps up to 8 GB of earlier prompts.
+        return [*self._llama(port), "-m", str(self.writer_path()), "-c", "16384", "-np", "1", "--cache-ram", "0"]
+
+    def writer_path(self):
+        """A file in the models folder, or the name of a model installed with Ollama."""
+        name = self.config["writer_model"]
+        return self.model_dir / Path(name).name if name.endswith(".gguf") else ollama_model(name)
 
     def warm(self):
         """Loads the two models every command needs, side by side, and runs each once."""
@@ -183,7 +189,8 @@ class Engines:
 
     def write(self, system, user, max_tokens=700, schema=None):
         self.writer_used = time.monotonic()
-        body = {"messages": [{"role": "system", "content": system}, {"role": "user", "content": user}], "temperature": 0.2, "max_tokens": max_tokens}
+        body = {"messages": [{"role": "system", "content": system}, {"role": "user", "content": user}], "temperature": 0.2, "max_tokens": max_tokens,
+                "chat_template_kwargs": {"enable_thinking": False}}  # newer models think aloud first unless told not to
         if schema:
             body["response_format"] = {"type": "json_schema", "json_schema": {"name": "out", "strict": True, "schema": schema}}
         out = self.writer.post("/v1/chat/completions", body, timeout=240)
@@ -191,7 +198,7 @@ class Engines:
         return out["choices"][0]["message"]["content"].strip()
 
     def rest(self, idle=600):
-        """Frees the writer's ~5 GB when nobody has asked it anything for a while."""
+        """Frees the writer's ~2 GB when nobody has asked it anything for a while."""
         if self.writer.proc and time.monotonic() - self.writer_used > idle:
             self.writer.stop()
 
@@ -210,5 +217,5 @@ def ollama_model(tag):
         manifest = json.loads((root / "manifests/registry.ollama.ai/library" / name / (version or "latest")).read_text())
         digest = next(x["digest"] for x in manifest["layers"] if x["mediaType"].endswith("image.model"))
     except (OSError, ValueError, StopIteration, KeyError):
-        raise EngineError(f"the writing model {tag} is not installed; run: ollama pull {tag}") from None
+        raise EngineError(f"the planning model {tag} is not installed; run: ollama pull {tag}") from None
     return root / "blobs" / digest.replace(":", "-")
