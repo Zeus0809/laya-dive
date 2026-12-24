@@ -1,0 +1,411 @@
+import json
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path[:0] = [str(Path(__file__).parent), str(Path(__file__).parent.parent / "core")]
+from fakes import FakeEngines, FakeHost  # noqa: E402
+from layadive import facts, hands, match, parse, peer  # noqa: E402
+from layadive.agent import Agent  # noqa: E402
+from layadive.host import CALLS, Host, HostError  # noqa: E402
+from layadive.voice import Voice  # noqa: E402
+
+
+def agent(intents=None, **kw):
+    host = FakeHost(kw.pop("elements", ()), kw.pop("confirm", True))
+    a = Agent(host, FakeEngines(intents, **kw), {"project_roots": [], "editor": "Visual Studio Code"}, None)
+    with mock.patch.object(facts, "projects", return_value={"laya-dive": "/p/laya-dive", "garden-planner": "/p/garden-planner"}), mock.patch.object(
+        facts, "folders", return_value={"downloads": "/h/Downloads", "documents": "/h/Documents"}
+    ):
+        a.refresh()
+    return a
+
+
+class Steps(unittest.TestCase):
+    def check(self, text, want):
+        self.assertEqual(parse.steps(text), want)
+
+    def test_splits_commands_not_phrases(self):
+        self.check("Open Safari and go to GitHub.", ["Open Safari", "go to GitHub"])
+        self.check("Open the laya dive project in VS Code, scroll down and right click the first link.",
+                   ["Open the laya dive project in VS Code", "scroll down", "right click the first link"])  # fmt: skip
+        self.check("Open Safari. Then close Telegram.", ["Open Safari", "close Telegram"])
+        self.check("search for cats and dogs", ["search for cats and dogs"])
+
+    def test_dictation_stays_whole(self):
+        self.check("Type open the door and close the window.", ["Type open the door and close the window."])
+        self.check("type hello there and press enter", ["type hello there", "press enter"])
+
+    def test_only_computer_use(self):
+        for intent in ("git", "review_pr"):
+            a = agent({"": intent})
+            a.run("pull the latest changes")
+            self.assertEqual(a.host.acted, [])
+
+    def test_click_words_are_not_guessed(self):
+        a = agent({"": "system"}, elements=[{"id": 1, "label": "Settings", "role": "button"}, {"id": 2, "label": "Send", "role": "button"}])
+        self.assertEqual(a.resolve("tap on settings").kind, "press")
+        self.assertEqual(a.resolve("hit the send button").args, {"id": 2})
+        self.assertEqual(a.resolve("press enter").kind, "shortcut")
+
+    def test_misheard_verbs(self):
+        self.check("Quick Calculator", ["quit Calculator"])
+        self.check("Clothes the window and press enter", ["close the window", "press enter"])
+        self.check("search for quick recipes", ["search for quick recipes"])
+
+    def test_politeness_and_noise(self):
+        self.check("Hey, can you please open Safari for me? Thanks.", ["open Safari"])
+        self.check("[BLANK_AUDIO]", [])
+        self.check("", [])
+
+
+class Page(unittest.TestCase):
+    PAGE = [{"id": i, "label": label, "role": role} for i, (role, label) in enumerate([
+        ("link", "Skip to main content"), ("link", "Merry Christmas 2026"), ("button", "Google apps"), ("link", "Pancake Wikipedia https://en.wikipedia.org › wiki › Pancake"),
+        ("link", "Best pancakes Food https://food.example › pancakes"), ("link", "Images"), ("text", "Pancake")])]  # fmt: skip
+    IT = {"find a wikipedia article about pancakes": "web_search"}
+
+    def pressed(self, said, page=None, intents=None):
+        a = agent(intents or self.IT, elements=self.PAGE if page is None else page)
+        with mock.patch.object(a, "settle"), mock.patch.object(a.cancelled, "wait", return_value=False):
+            a.run(said)
+        return [c[1]["id"] for c in a.host.acted if c[0] == "press"], a
+
+    def test_open_it_after_a_search(self):
+        for said in ("open it", "open the article", "click the first result", "open the first link"):
+            self.assertEqual(self.pressed("find a wikipedia article about pancakes and " + said)[0], [3], said)
+
+    def test_searching_inside_a_site(self):
+        video = [{"id": 8, "label": "Sourdough for beginners 12 minutes, 3 seconds", "role": "link"}]
+        for said, want in (
+            ("play a video about sourdough on youtube", ["search youtube for sourdough", "click the first video"]),
+            ("watch miles davis on YouTube", ["search youtube for miles davis", "click the first video"]),
+            ("go to amazon and search for a usb c cable", ["search amazon for a usb c cable"]),
+            ("search GitHub for a markdown editor", ["search github for a markdown editor"]),
+            ("find black holes on wikipedia", ["search wikipedia for black holes"]),
+            ("open google maps and look up pharmacies", ["search google maps for pharmacies"]),
+            ("play the video on youtube", ["play the video on youtube"]),
+            ("open safari and search for cats", ["open safari", "search for cats"]),
+            ("search for music on spotify", ["search for music on spotify"]),
+        ):  # fmt: skip
+            self.assertEqual(parse.sites(parse.steps(said), facts.SEARCHES), want, said)
+        ids, a = self.pressed("play a video about sourdough on youtube", video)
+        self.assertEqual(ids, [8])
+        self.assertEqual(a.host.acted[0][1]["url"], "https://www.youtube.com/results?search_query=sourdough")
+        self.assertEqual(self.pressed("search youtube for sourdough and play it", video)[0], [8])
+
+    def test_goals_reach_the_planner_and_chatter_does_not(self):
+        for scores, want in (({"task": 0.28, "shortcut": 0.16, "none": 0.05}, "task"), ({"open_app": 0.33, "task": 0.19, "none": 0.07}, "task"), ({"none": 0.4, "task": 0.05}, None),
+                             ({"system": 0.37, "none": 0.33, "task": 0.03}, None), ({"type_text": 0.79, "task": 0.14, "none": 0.01}, "task")):  # fmt: skip
+            a = agent()
+            a.intent = lambda step, scores=scores: scores
+            try:
+                got = a.resolve("start a new note that says buy milk")
+            except Exception:
+                got = None
+            self.assertEqual(got and got.kind, want, scores)
+
+    def test_play_with_a_subject_is_not_the_play_key(self):
+        a = agent({"": "media"})
+        a.intent = lambda step: {"media": 0.97}
+        for said in ("play", "play some music", "play it again now", "play the next one", "pause the music", "play the video"):
+            self.assertEqual(a.resolve(said).kind, "media", said)
+        for said in ("play the new miles davis album", "play a video about bread", "watch inception"):
+            self.assertEqual(a.resolve(said).kind, "task", said)
+
+    def test_it_means_nothing_without_a_search(self):
+        self.assertEqual(self.pressed("open it")[0], [])
+
+    def test_a_page_still_loading_is_not_guessed_at(self):
+        self.assertEqual(self.pressed("find a wikipedia article about pancakes and open it", self.PAGE[:3])[0], [])
+
+    def test_ads_are_not_opened(self):
+        ids, a = self.pressed("find a wikipedia article about pancakes and open it", [*self.PAGE, {"id": 9, "label": "Sponsored results", "role": "text"}])
+        self.assertEqual(ids, [])
+        self.assertIn("ads", a.host.statuses[-1][1])
+
+    def test_ordinals(self):
+        page = [{"id": 1, "label": "Skip navigation", "role": "link"}, {"id": 2, "label": "Home", "role": "link"}, {"id": 3, "label": "Search", "role": "button"},
+                {"id": 4, "label": "Sourdough for beginners 12 minutes, 3 seconds", "role": "link"}, {"id": 5, "label": "Bread 40 seconds", "role": "link"}]  # fmt: skip
+        for said, want in (("click the first link", [2]), ("click the first button", [3]), ("play the first video", []), ("click the first video", [4]), ("click the second video", [5]),
+                           ("click the last link", [5]), ("click the first bread video", [5]), ("click the third video", [])):  # fmt: skip
+            self.assertEqual(self.pressed(said, page)[0], want, said)
+
+    def test_the_browsers_old_tab_is_not_the_new_page(self):
+        a, seen = agent(self.IT), []
+        fronts = iter([{"id": "chrome", "title": "Old tab"}] * 3 + [{"id": "chrome", "title": "pancakes - Google Search"}])
+
+        def front(name, **_):
+            seen.append(next(fronts))
+            return seen[-1]
+
+        with mock.patch.object(a.host, "call", side_effect=front), mock.patch.object(a, "settle") as settle, mock.patch.object(a.cancelled, "wait", return_value=False):
+            a.arrive({"id": "notes", "title": "Notes"})
+        self.assertEqual(seen[-1]["title"], "pancakes - Google Search")
+        settle.assert_called_once()
+
+    def test_escape_while_a_page_loads(self):
+        a = agent(self.IT, elements=self.PAGE)
+        with mock.patch.object(a, "settle", side_effect=a.cancelled.set):
+            a.run("find a wikipedia article about pancakes and open it")
+        self.assertEqual([c[0] for c in a.host.acted], ["open_url"])
+
+
+class Names(unittest.TestCase):
+    def best(self, heard, names):
+        found = match.rank(heard, names, 1, 0.78)
+        return found[0][0] if found else None
+
+    def test_mishearings(self):
+        projects = ["laya-dive", "garden-planner", "photo-sorter", "tic-tac-toe", "js_examples"]
+        for heard in ("laya dive", "Leia dive", "Layer dive", "laia-dive"):
+            self.assertEqual(self.best(heard, projects), "laya-dive", heard)
+        self.assertEqual(self.best("tic tac toe", projects), "tic-tac-toe")
+
+    def test_partial_app_names(self):
+        apps = ["Microsoft Word", "Microsoft Outlook", "Google Chrome", "Visual Studio Code", "Stickies"]
+        self.assertEqual(self.best("word", apps), "Microsoft Word")
+        self.assertEqual(self.best("chrome", apps), "Google Chrome")
+        self.assertIsNone(self.best("photoshop", apps))
+
+    def test_numbers(self):
+        for said, want in {"set the volume to thirty percent": 30, "volume 45": 45, "half volume": 50, "thirty five": 35, "one hundred": 100}.items():
+            self.assertEqual(parse.percent(said), want, said)
+        self.assertEqual(parse.number("review pull request one hundred and twelve"), 112)
+        self.assertIsNone(parse.number("review the latest pull request"))
+
+    def test_only_real_domains_become_urls(self):
+        self.assertEqual(facts.url_for("example dot com"), "https://example.com")
+        for bad in ("safari", "file:///etc/passwd", "javascript:alert(1)", "my notes"):
+            self.assertIsNone(facts.url_for(bad), bad)
+
+
+class Acting(unittest.TestCase):
+    def do(self, text, intents=None, **kw):
+        a = agent(intents, **kw)
+        a.run(text)
+        return a
+
+    def test_open_and_quit(self):
+        self.assertEqual(self.do("open safari", {"open safari": "open_app"}).host.acted, [("open_app", {"id": "id.Safari"})])
+        self.assertEqual(self.do("close word", {"close word": "quit_app"}).host.acted, [("quit_app", {"id": "id.Microsoft Word"})])
+        self.assertEqual(self.do("close it", {"close it": "quit_app"}).host.acted, [("quit_app", {"id": "id.Safari"})])
+
+    def test_names_correct_the_kind(self):
+        """Laya said app, but only a project has that name."""
+        a = self.do("open leia dive", {"open leia dive": "open_app"})
+        self.assertEqual(a.host.acted, [("open_path", {"path": "/p/laya-dive", "app": "Visual Studio Code"})])
+
+    def test_conversation_does_nothing(self):
+        self.assertEqual(self.do("he opened the window because it was hot").host.acted, [])
+
+    def test_unknown_name_does_nothing_and_stops_the_rest(self):
+        a = self.do("open photoshop and close telegram", {"open photoshop": "open_app", "close telegram": "quit_app"})
+        self.assertEqual(a.host.acted, [])
+        self.assertEqual(a.host.statuses[-1][0], "error")
+
+    def test_unsure_does_nothing(self):
+        a = agent()
+        a.engines.decide = lambda r: {"intent": {"quit_app": 0.3, "open_app": 0.29}}
+        a.run("word word")
+        self.assertEqual(a.host.acted, [])
+
+    def test_fixed_phrases_skip_the_model(self):
+        a = self.do("Undo that.")
+        self.assertEqual((a.host.acted, a.engines.asked), ([("shortcut", {"name": "undo"})], []))
+
+    def test_volume(self):
+        self.assertEqual(self.do("set the sound to thirty percent", {"set the sound to thirty percent": "system"}).host.acted, [("system", {"action": "volume", "value": 30})])
+
+    ITEMS = [{"id": 1, "label": "Send", "role": "button"}, {"id": 2, "label": "Sent", "role": "link"}, {"id": 3, "label": "Settings", "role": "button"}, {"id": 4, "label": "Sign in with Google", "role": "button"}]  # fmt: skip
+
+    def test_clicks_the_exact_label_without_asking(self):
+        a = self.do("click settings", {"click settings": "click"}, elements=self.ITEMS)
+        self.assertEqual(a.host.acted, [("press", {"id": 3})])
+        self.assertEqual(a.engines.asked, [])
+
+    def test_click_on_something_absent(self):
+        self.assertEqual(self.do("click banana", {"click banana": "click"}, elements=self.ITEMS).host.acted, [])
+
+    def test_second_link(self):
+        items = [{"id": i, "label": f"Story {w}", "role": "link"} for i, w in enumerate(("apple", "berry", "cherry"))]
+        self.assertEqual(self.do("click the second link", {"click the second link": "click"}, elements=items).host.acted, [("press", {"id": 1})])
+
+    def test_plan_needs_a_yes(self):
+        plan = json.dumps({"steps": ["open Safari", "scroll down"]})
+        intents = {"tidy my life": "task", "open Safari": "open_app"}
+        self.assertEqual(self.do("tidy my life", intents, written=plan, confirm=False).host.acted, [])
+
+    def test_plan_cannot_reach_other_actions(self):
+        """The writer may only propose steps from a short list; quitting apps is not on it."""
+        plan = json.dumps({"steps": ["quit telegram"]})
+        a = agent({"tidy my life": "task", "quit telegram": "quit_app"}, written=plan)
+        with mock.patch("time.sleep"):
+            a.run("tidy my life")
+        self.assertEqual(a.host.acted, [])
+
+    def test_stops_between_steps(self):
+        a = agent({"open safari": "open_app", "close telegram": "quit_app"})
+        real = a.perform
+        a.perform = lambda action, step: (real(action, step), a.cancelled.set())[0]
+        a.run("open safari and close telegram")
+        self.assertEqual([c[0] for c in a.host.acted], ["open_app"])
+
+
+class Hands(unittest.TestCase):
+    """Everything a keyboard and a trackpad can do has a way to be said."""
+
+    def test_any_key(self):
+        for said, want in {
+            "press command shift T": ["cmd", "shift", "t"], "Command + Shift + T": ["cmd", "shift", "t"], "Command-S": ["cmd", "s"], "press option left arrow": ["alt", "left"],
+            "hit space": ["space"], "press F5": ["f5"], "press f five": ["f5"], "Control C": ["ctrl", "c"], "press command comma": ["cmd", ","], "command see": ["cmd", "c"],
+            "press page down": ["page_down"], "press the down arrow": ["down"], "press the letter K": ["k"], "command option escape": ["cmd", "alt", "escape"], "press command one": ["cmd", "1"],
+        }.items():  # fmt: skip
+            self.assertEqual(hands.keys(said), want, said)
+        for said in ("press the blue sign in link", "press home", "press play", "option", "shift the window left", "command center", "use safari", "k", "push harder", "control", "tap delete"):
+            self.assertIsNone(hands.keys(said), said)
+
+    def test_repeats(self):
+        self.assertEqual(hands.read("press down three times")[1], {"keys": ["down"], "times": 3})
+        self.assertEqual(hands.read("press tab twice")[1]["times"], 2)
+        self.assertEqual(hands.read("press delete 500 times")[1]["times"], 30)
+
+    def test_plain_words(self):
+        for said, want in {
+            "go to the end of the line": "line_end", "delete the last word": "delete_word", "select the next word": "select_word_right", "new line": "new_line", "switch app": "switch_app",
+            "next desktop": "next_space", "move this file to the trash": "trash", "delete the selected files": "trash", "empty the trash": "empty_trash", "new folder": "new_folder",
+        }.items():  # fmt: skip
+            self.assertEqual(hands.read(said)[:2], ("shortcut", {"name": want, "times": 1}), said)
+
+    def test_pointer(self):
+        for said, want in {
+            "right click": ("pointer", {"action": "right", "mods": []}), "double-click here": ("pointer", {"action": "double", "mods": []}),
+            "right click on the report": ("pointer", {"action": "right", "mods": [], "target": "the report"}), "command click Learn more": ("pointer", {"action": "click", "mods": ["cmd"], "target": "Learn more"}),
+            "hover over the menu": ("pointer", {"action": "hover", "mods": [], "target": "the menu"}), "press and hold Record": ("pointer", {"action": "hold", "target": "Record"}),
+            "move the mouse left 50 pixels": ("move", {"x": -50, "y": 0}), "move the mouse down a little": ("move", {"x": 0, "y": 25}),
+            "move the mouse to the top right corner": ("move", {"place": "top_right"}), "move the cursor to the middle of the screen": ("move", {"place": "center"}),
+            "drag it down a lot": ("drag", {"x": 0, "y": 500}), "drag photo one to Albums": ("drag", {"source": "photo one", "target": "Albums"}),
+            "grab it": ("pointer", {"action": "down"}), "let go": ("pointer", {"action": "up"}), "show numbers": ("overlay", {"show": "numbers"}), "mouse grid": ("overlay", {"show": "grid"}),
+            "scroll right": ("scroll", {"direction": "right", "amount": 1}), "scroll down a little": ("scroll", {"direction": "down", "amount": 0.4}),
+            "select the words see you": ("select_text", {"text": "see you", "place": "select"}), "put the cursor after hello": ("select_text", {"text": "hello", "place": "after"}),
+            "choose Export from the File menu": ("menu", {"item": "Export", "name": "File"}), "mission control": ("system", {"action": "mission_control"}),
+        }.items():  # fmt: skip
+            self.assertEqual(hands.read(said)[:2], want, said)
+
+    def test_leaves_the_rest_alone(self):
+        for said in ("click settings", "open safari", "search for drag racing", "scroll to the bottom", "write a letter", "select all", "turn it up", "close the tab", "move the window left",
+                     "open the grid project", "delete", "go back", "type command s", "drop me a line", "it was a double click", "show me my documents folder"):  # fmt: skip
+            self.assertIsNone(hands.read(said), said)
+
+    def test_said_as_two(self):
+        self.assertEqual(parse.steps("hold shift and click the last photo"), ["shift click the last photo"])
+        self.assertEqual(parse.steps("drag the report and drop it on Archive"), ["drag the report to Archive"])
+
+    ITEMS = [{"id": 7, "label": "Report", "role": "row"}, {"id": 8, "label": "Archive", "role": "row"}, {"id": 9, "label": "File", "role": "menu"}]
+
+    def test_finds_what_was_named(self):
+        def acted(said):
+            a = agent(elements=self.ITEMS)
+            a.run(said)
+            return a.host.acted
+
+        self.assertEqual(acted("right click the report"), [("pointer", {"action": "right", "mods": [], "id": 7})])
+        self.assertEqual(acted("drag the report to archive"), [("drag", {"source": 7, "target": 8})])
+        self.assertEqual(acted("open the file menu"), [("press", {"id": 9})])
+        self.assertEqual(acted("right click the banana"), [])
+
+    def test_numbers_and_grid(self):
+        a = agent(elements=self.ITEMS)
+        a.run("show numbers")
+        self.assertEqual(a.numbers, [7, 8, 9])
+        a.run("right click 2")
+        self.assertEqual(a.host.acted[-1], ("pointer", {"action": "right", "mods": [], "id": 8}))
+        self.assertIsNone(a.numbers)
+        a.run("show numbers")
+        a.run("three")
+        self.assertEqual(a.host.acted[-1], ("press", {"id": 9}))
+        a.run("show grid")
+        a.run("five")
+        self.assertEqual(a.host.acted[-1], ("overlay", {"show": "grid", "cell": 5}))
+        a.run("click")
+        self.assertEqual(a.host.acted[-1], ("pointer", {"action": "click", "mods": []}))
+
+    def test_typing_is_never_a_key_press(self):
+        a = agent({"type press command q": "type_text"})
+        a.run("type press command q")
+        self.assertEqual(a.host.acted, [("type_text", {"text": "press command q"})])
+
+
+class WrongVoice(unittest.TestCase):
+    def heard(self, voice):
+        a = agent({"open safari": "open_app"}, text="open safari")
+        a.voice = voice
+        return a.hear(b"")
+
+    def test_gate(self):
+        v = mock.Mock(enrolled=True, last=0.0)
+        v.allows.return_value = True
+        self.assertEqual(self.heard(v), "open safari")
+        v.allows.return_value = False
+        self.assertIsNone(self.heard(v))
+        v.allows.side_effect = RuntimeError("broken")
+        self.assertIsNone(self.heard(v))
+
+
+class Protocol(unittest.TestCase):
+    def test_refuses_calls_outside_the_list(self):
+        for name in ("shell", "run", "key", "applescript"):
+            self.assertNotIn(name, CALLS)
+            with self.assertRaises(HostError):
+                Host(reader=[], writer=mock.Mock()).call(name)
+
+
+
+class Doubts(unittest.TestCase):
+    def test_only_a_clear_yes_is_a_yes(self):
+        for s in ("yes", "Yes, go ahead.", "Okay.", "sure", "please do", "um yes"):
+            self.assertIs(parse.answer(s), True, s)
+        for s in ("no", "No, stop.", "cancel", "nope"):
+            self.assertIs(parse.answer(s), False, s)
+        for s in ("do it later", "yes no wait", "yeah don't", "yesterday", "maybe", "", None, "yes but not that one"):
+            self.assertIsNone(parse.answer(s), s)
+
+    def test_repeats_and_held_keys(self):
+        self.assertEqual(parse.steps("hold shift and press right three times"), ["press shift right three times"])
+        self.assertEqual(hands.read("press shift right three times")[1], {"keys": ["shift", "right"], "times": 3})
+        self.assertEqual(parse.steps("quick look"), ["quick look"])
+        self.assertEqual(parse.steps("quick notes"), ["quick notes"])
+        self.assertIsNone(hands.read("drag the window to the left"))
+        self.assertEqual(hands.read("drag the slider to the right")[1], {"source": "the slider", "x": 200, "y": 0})
+        self.assertIsNone(hands.read("highlight this"))
+
+
+    def test_counts_and_power(self):
+        a = agent()
+        a.run("undo three times")
+        a.run("page down twice")
+        self.assertEqual([c for c in a.host.calls if c[0] in ("shortcut", "scroll")], [("shortcut", {"name": "undo", "times": 3}), ("scroll", {"direction": "down", "amount": 2})])
+        for s in ("restart my mac", "shut down the computer", "reboot"):
+            self.assertIn("Apple menu", a.run(s)[0][2])
+
+
+class Impostors(unittest.TestCase):
+    def test_a_connection_must_end_at_our_child(self):
+        s = mock.Mock()
+        s.getpeername.return_value, s.getsockname.return_value = ("127.0.0.1", 5000), ("127.0.0.1", 6000)
+        for held, expected in (([(5000, 6000)], True), ([(5000, 6001)], False), ([], False)):
+            with mock.patch.object(peer, "_libproc", object()), mock.patch.object(peer, "connections", return_value=held):
+                self.assertIs(peer.is_child(1, s, wait=0.01), expected)
+
+    def test_a_voice_the_host_refuses_to_save_is_not_used(self):
+        vault = mock.Mock()
+        vault.call.side_effect = HostError("no lesson")
+        v = Voice("none", vault)
+        with mock.patch.object(v, "embed", return_value=[1.0, 0.0]), self.assertRaises(HostError):
+            v.enroll([b""] * 4)
+        self.assertFalse(v.enrolled)
+
+
+if __name__ == "__main__":
+    unittest.main()

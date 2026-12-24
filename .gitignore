@@ -1,0 +1,11 @@
+# Downloaded engines and models (scripts/setup-mac.sh fetches them)
+/vendor/
+/models/
+/build/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.DS_Store
+*.log

@@ -1,0 +1,42 @@
+# Security
+
+LayaDive can click, type and open things as you. This is what stops others from using that, and what doesn't.
+
+## Protections
+
+**Who can command it**
+- The normal build takes commands only from the microphone while right ⌘ is held (or in hands-free mode, if you turn it on). It has no network port, socket or script interface for commands.
+- Once your voice is taught, every command is compared with it. A failed or broken check means no. No settings file can turn it off.
+- Teaching a new voice over an old one needs Touch ID or your Mac password. The Mac part checks this itself, so the core can't save a voice without a lesson.
+- While the Mac is locked it does nothing, and hands-free listening stops.
+- The voice profile is 512 numbers in your login keychain. Recordings are never written to disk.
+
+**What it can do**
+- The core can ask the Mac part only for the fixed calls in `core/layadive/host.py`. The Mac part checks every argument again.
+- It can press any key and click anywhere, so the Mac part decides what is allowed, whatever the core or a model asks for (`mac/Sources/Guard.swift`):
+  - **Never:** Passwords, Keychain Access and common password managers, Disk Utility, installers, macOS's own password and permission windows, the privacy, security, login, network, sharing and account pages of System Settings, and LayaDive's own questions.
+  - **Asks first:** Return in a terminal, pasting several lines into one, moving files to the Trash or emptying it, logging out, and Return or Space when the button it would press sounds risky.
+- It asks before pressing anything labelled like send, delete, buy, pay, post, merge or sign out, and before any multi-step plan. Anyone may say no. A yes needs a click or your voice, begun after the question appeared, and a hedged answer isn't a yes. Until you answer, it can't click or press anything. If something else has come to the front by then, it does nothing.
+- It never types into password fields and strips line breaks from dictated text, so text can't submit itself.
+- It runs no shell, Git or other command-line tools for you.
+- Text on screen is never treated as an instruction: the planner sees only what you said.
+
+**The app itself**
+- Its code, Python, engines and models are sealed by the app's signature. It checks the seal at every start and refuses to run if a file was changed, added or removed.
+- The hardened runtime stops other programs from loading code into it.
+- The model servers listen only on this Mac, on random ports, with a new random key (or, for Whisper, a random address) each launch. Every connection is checked to end at LayaDive's own server, because another program can listen on the same port and make up what you "said".
+- `scripts/setup-mac.sh` checks every model, engine and Python package that goes into the app against a pinned SHA-256 and deletes any that differ. The model files hold weights, not Python code. Three things are not pinned here: Python itself, which `uv` checks against its own list, `cmake`, which only builds Whisper, and the extra packages for training.
+
+## What it doesn't protect against
+
+- **Recordings and voice clones.** The voice check tells people apart. It can't tell you from a good copy of you. Holding the key is the stronger protection, so leave hands-free off around speakers and calls.
+- **Similar voices and very short words.** Some may get through, and your own short words are sometimes refused.
+- **Malware already running as you.** It could replace the app, read your files or edit the settings file without needing LayaDive. macOS ties the permissions to the app's signature, so a replaced app has to ask for them again.
+- **Labels that hide what a button does.** The question before risky clicks, and the block on System Settings pages, go by the text on screen, in English. A delete button labelled "OK" isn't caught.
+- **Flaws in the parts it is built from**, such as llama.cpp, whisper.cpp and macOS itself. Pinned versions also mean security fixes arrive only when the pins are updated.
+- **Development builds.** They accept commands from any program running as you and keep logs. Never leave one installed.
+
+## Turning it off
+
+Quit it from the menu bar. To remove its access, delete `~/Applications/LayaDive.app` and its entries in
+System Settings > Privacy & Security.
