@@ -6,6 +6,9 @@ import wave
 from io import BytesIO
 
 FLOOR, CEILING = 0.32, 0.55
+# Short commands score lower than the lesson's sentences, so a cutoff taken from those refused a third of the
+# owner's commands. Holding the key is protection of its own; an open microphone keeps the stricter cutoff.
+KEY_HELD = 0.40
 
 
 class Voice:
@@ -15,12 +18,17 @@ class Voice:
         self.model_path, self.vault = str(model_path), vault
         self.profile = None
         self.threshold, self.last = FLOOR, 0.0
+        self.wanted = True  # the host turns this off when the user does; until it says so, the check is on
         self._extractor = None
         self._lock = threading.Lock()
 
     @property
     def enrolled(self):
         return self.profile is not None
+
+    @property
+    def checking(self):
+        return self.enrolled and self.wanted
 
     def load(self):
         stored = self.vault.call("vault_get", name="voice")
@@ -71,9 +79,9 @@ class Voice:
         v = self.embed(wav)
         return dot(v, self.profile) if v and self.profile else 0.0
 
-    def allows(self, wav):
+    def allows(self, wav, open_mic=False):
         self.last = self.similarity(wav)
-        return self.last >= self.threshold
+        return self.last >= (self.threshold if open_mic else min(self.threshold, KEY_HELD))
 
 
 def trim(x, np):

@@ -320,6 +320,28 @@ enum Vault {
         return SecItemCopyMatching(q as CFDictionary, nil) != errSecItemNotFound
     }
 
+    private static let check: [CFString: Any] = {
+        #if DEV
+        let account = "check-test"
+        #else
+        let account = "check"
+        #endif
+        return [kSecClass: kSecClassGenericPassword, kSecAttrService: "dev.layadive.mac", kSecAttrAccount: account]
+    }()
+
+    /// Whether to obey only the taught voice. Anything but a clear "off" means on. The core can't reach this.
+    static var checksVoice: Bool {
+        get {
+            var q = check, out: AnyObject?
+            q[kSecReturnData] = true
+            return SecItemCopyMatching(q as CFDictionary, &out) != errSecSuccess || (out as? Data) != Data("off".utf8)
+        }
+        set {
+            let data = [kSecValueData: Data((newValue ? "on" : "off").utf8)]
+            if SecItemUpdate(check as CFDictionary, data as CFDictionary) == errSecItemNotFound { SecItemAdd(check.merging(data) { $1 } as CFDictionary, nil) }
+        }
+    }
+
     static func get(_ name: String) throws -> String? {
         var q = try query(name)
         q[kSecReturnData] = true

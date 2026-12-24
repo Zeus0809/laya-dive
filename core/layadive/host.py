@@ -7,6 +7,7 @@ in the core changes. There is no network port or socket: only the parent process
 Host -> core   {"event": "speech", "wav": <base64 16 kHz mono WAV>, "final": true}
                {"event": "text", "text": "open safari"}      development builds only
                {"event": "cancel"} | {"event": "answer", "ok": true} | {"event": "enroll", ...}
+               {"event": "voice_check", "on": false}         obey any voice; on until the host says this
                {"reply": 7, "result": ...} | {"reply": 7, "error": "..."}
 Core -> host   {"id": 7, "call": "open_app", "args": {"id": "com.apple.Safari"}}
                {"event": "status", "state": "done", "text": "Opened Safari", "ms": 212}

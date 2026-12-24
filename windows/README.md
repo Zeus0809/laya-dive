@@ -30,6 +30,7 @@ Rules a host must keep, because the core relies on them:
 - refuse the places listed under "Never" in `docs/SECURITY.md`, and their Windows counterparts (Credential Manager, UAC, Windows Security, Disk Management)
 - never let a click or key press answer the host's own question
 - do nothing while the screen is locked, and save a voice (`vault_set`) only after a lesson, with Windows Hello if one is already known
+- send `{"event": "voice_check", "on": false}` only if the user turned the voice check off, with Windows Hello, and keep hands-free mode off while it is
 - ignore its own key presses when watching for the talk key and Escape
 
 In the core, `peer.py` must check with `GetExtendedTcpTable` that a model server's port belongs to our child process. Until then that check passes everything on Windows.

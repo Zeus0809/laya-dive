@@ -64,20 +64,20 @@ class Agent:
 
     # From speech to steps
 
-    def hear(self, wav):
+    def hear(self, wav, open_mic=False):
         """Returns what was said, or None if the speaker is not the enrolled one."""
-        text, owner = self.listen(wav)
+        text, owner = self.listen(wav, open_mic)
         return text if owner else None
 
-    def listen(self, wav):
+    def listen(self, wav, open_mic=False):
         """Returns what was said and whether the enrolled speaker said it."""
         verdict = {}
         check = None
-        if self.voice and self.voice.enrolled:  # not a setting: a file any program can edit must not turn this off
+        if self.voice and self.voice.checking:  # switched off only by the host, never by a file any program can edit
 
             def verify():
                 try:
-                    verdict["ok"] = self.voice.allows(wav)
+                    verdict["ok"] = self.voice.allows(wav, open_mic)
                     print(f"voice match {self.voice.last:.2f}", file=sys.stderr)  # thrown away outside development builds
                 except Exception:
                     verdict["ok"] = False  # a check that breaks must not let anyone in

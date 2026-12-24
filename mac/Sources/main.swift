@@ -6,7 +6,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let core = Core(), mic = Mic(), hud = Hud(), speaker = AVSpeechSynthesizer()
     private var item: NSStatusItem!
     private var monitors: [Any] = []
-    private var held = false, enrolled = false, ready = false
+    private var held = false, enrolled = false, ready = false, checks = true, learning = false
     private var handsFree = false, asked = Date.distantPast, talking = Date.distantPast, heardSinceAsk = false
     private var lesson: [Data]?
     private let phrases = ["Open Safari and go to GitHub", "Close this window please", "Search for the weather this weekend", "Put this window on the left half", "Turn the volume down a little", "Click the search field and type hello"]
@@ -36,6 +36,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             Permissions.record(folders: false)
             Permissions.requestAll()
             Permissions.record(folders: true)
+            let checks = Vault.checksVoice
+            DispatchQueue.main.sync { self.checks = checks }
+            self.core.send(["event": "voice_check", "on": checks]) // waits in the pipe, so it is the first thing the core reads
             do { try self.core.start() } catch { DispatchQueue.main.async { self.hud.show("lock.trianglebadge.exclamationmark.fill", "\(error)", color: .systemRed) } }
             #if DEV
             DevChannel.spoke = { DispatchQueue.main.sync { self.heardSinceAsk = true } }
@@ -124,6 +127,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    /// Turning the check on is free. Turning it off lets anyone holding the key give commands, so that takes the owner.
+    @objc private func toggleCheck() {
+        if !checks { return setCheck(true) }
+        LAContext().evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "let LayaDive obey any voice") { ok, _ in
+            DispatchQueue.main.async { if ok { self.setCheck(false) } }
+        }
+    }
+
+    private func setCheck(_ on: Bool, quietly: Bool = false) {
+        Vault.checksVoice = on
+        checks = Vault.checksVoice // what was really saved
+        core.send(["event": "voice_check", "on": checks])
+        if !checks, handsFree { toggleHandsFree() } // an open microphone is only for a voice we know
+        if quietly { return }
+        hud.show(checks ? "person.wave.2.fill" : "person.2.wave.2.fill", checks ? "I only obey your voice" : "I obey anyone who holds right ⌘", color: checks ? .systemGreen : .systemOrange, for: 3)
+    }
+
     private func startLesson() {
         lesson = []
         prompt()
@@ -141,6 +161,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else {
             hud.show("person.wave.2.fill", "Learning your voice…", color: .systemBlue)
             Vault.mayLearn = true
+            learning = true
             core.send(["event": "enroll", "wavs": lesson!.map { $0.base64EncodedString() }])
             lesson = nil
         }
@@ -154,6 +175,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         var small = (m["of"] as? Int).flatMap { $0 > 1 ? "Step \(m["step"] as? Int ?? 1) of \($0)" : nil } ?? ""
         if let ms = m["ms"] as? Int { small += (small.isEmpty ? "" : " · ") + (ms < 1000 ? "\(ms) ms" : String(format: "%.1f s", Double(ms) / 1000)) }
         if let e = m["enrolled"] as? Bool { enrolled = e }
+        if learning, ["ready", "error"].contains(m["state"] as? String) {
+            learning = false
+            if enrolled, m["state"] as? String == "ready" { setCheck(true, quietly: true) } // teaching it is asking for it
+        }
         #if DEV
         DevChannel.log(m)
         #endif
@@ -200,11 +225,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let head = menu.addItem(withTitle: ready ? "Hold right ⌘ and speak" : "Not ready yet", action: nil, keyEquivalent: "")
         head.isEnabled = false
         menu.addItem(.separator())
-        menu.addItem(withTitle: enrolled ? "Teach My Voice Again…" : "Teach My Voice…", action: #selector(teach), keyEquivalent: "").target = self
-        let free = menu.addItem(withTitle: "Hands-Free: Say “Computer, …”", action: enrolled ? #selector(toggleHandsFree) : nil, keyEquivalent: "")
+        let known = enrolled || Vault.hasVoice
+        if known {
+            let only = menu.addItem(withTitle: "Only Obey My Voice", action: #selector(toggleCheck), keyEquivalent: "")
+            only.target = self
+            only.state = checks ? .on : .off
+            only.toolTip = "Off: anyone who holds right ⌘ can give commands."
+        }
+        menu.addItem(withTitle: known ? "Teach My Voice Again…" : "Teach My Voice (Optional)…", action: #selector(teach), keyEquivalent: "").target = self
+        let free = menu.addItem(withTitle: "Hands-Free: Say “Computer, …”", action: enrolled && checks ? #selector(toggleHandsFree) : nil, keyEquivalent: "")
         free.target = self
         free.state = handsFree ? .on : .off
-        free.toolTip = "Keeps the microphone on. Needs your voice to be taught first."
+        free.toolTip = "Keeps the microphone on. Needs “Only Obey My Voice”, so your voice has to be taught first."
         if !Permissions.accessibility || !Permissions.screen || !Permissions.microphone {
             menu.addItem(withTitle: "Fix Permissions…", action: #selector(permissions), keyEquivalent: "").target = self
         }

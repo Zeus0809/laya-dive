@@ -45,13 +45,13 @@ You need an Apple silicon Mac with macOS 14 or later, Xcode, and [uv](https://do
     open ~/Applications/LayaDive.app
 
 1. Allow the permissions macOS asks for: Accessibility, Screen Recording, Microphone and Automation.
-2. Choose **Teach My Voice…** from the menu bar icon and read out six phrases. From then on it obeys only you.
-   Until you do this, it obeys anyone who holds the key.
+2. Optional: choose **Teach My Voice…** from the menu bar icon and read out six phrases. From then on it obeys only you.
+   Switch that off and on with **Only Obey My Voice**. While it is off, it obeys anyone who holds the key.
 
 A free Apple Development certificate (Xcode > Settings > Accounts) keeps the permissions across rebuilds.
 
 **Hands-free mode** is off by default. Turn it on in the menu and start with "Computer, …". It keeps the
-microphone on and works only once your voice is taught. Approving a question still needs the key.
+microphone on and works only while **Only Obey My Voice** is on. Approving a question still needs the key.
 
 If your default microphone is a Bluetooth headset, LayaDive uses the Mac's own microphone instead, so
 your music keeps playing at full quality.

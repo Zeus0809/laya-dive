@@ -6,7 +6,8 @@ LayaDive can click, type and open things as you. This is what stops others from 
 
 **Who can command it**
 - The normal build takes commands only from the microphone while right ⌘ is held (or in hands-free mode, if you turn it on). It has no network port, socket or script interface for commands.
-- Once your voice is taught, every command is compared with it. A failed or broken check means no. No settings file can turn it off.
+- The voice check is optional. While **Only Obey My Voice** is on, every command is compared with the voice you taught, and a failed or broken check means no. Turning it off needs Touch ID or your Mac password, and no settings file can do it. While it is off, anyone who can hold right ⌘ on your unlocked Mac can give commands, and hands-free mode stays off.
+- The check is a filter, not a lock. With the key held it is lenient, because short commands say little about a voice: in a test with computer voices it refused 6% of the right voice's commands and let 13% of other voices' through. Hands-free mode is stricter.
 - Teaching a new voice over an old one needs Touch ID or your Mac password. The Mac part checks this itself, so the core can't save a voice without a lesson.
 - While the Mac is locked it does nothing, and hands-free listening stops.
 - The voice profile is 512 numbers in your login keychain. Recordings are never written to disk.
@@ -30,7 +31,7 @@ LayaDive can click, type and open things as you. This is what stops others from 
 ## What it doesn't protect against
 
 - **Recordings and voice clones.** The voice check tells people apart. It can't tell you from a good copy of you. Holding the key is the stronger protection, so leave hands-free off around speakers and calls.
-- **Similar voices and very short words.** Some may get through, and your own short words are sometimes refused.
+- **Similar voices and very short words.** Some get through, and your own short words are sometimes refused.
 - **Malware already running as you.** It could replace the app, read your files or edit the settings file without needing LayaDive. macOS ties the permissions to the app's signature, so a replaced app has to ask for them again.
 - **Labels that hide what a button does.** The question before risky clicks, and the block on System Settings pages, go by the text on screen, in English. A delete button labelled "OK" isn't caught.
 - **Flaws in the parts it is built from**, such as llama.cpp, whisper.cpp and macOS itself. Pinned versions also mean security fixes arrive only when the pins are updated.

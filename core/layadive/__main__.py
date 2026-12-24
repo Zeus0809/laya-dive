@@ -26,7 +26,15 @@ def main():
     voice = Voice(model_dir / "speaker-campplus-en.onnx", host)
     agent = Agent(host, engines, config, voice)
     jobs = queue.Queue()
-    state = {"confirming": False, "busy": False, "ready": False}
+    state = {"confirming": False, "busy": False, "ready": False, "unreadable": False}
+
+    def ready():
+        state["ready"] = True
+        host.status("ready", "Ready", enrolled=voice.enrolled)
+
+    def unreadable():
+        state["ready"] = False
+        host.status("error", "Your voice profile can't be read. Teach me your voice again, or turn off “Only Obey My Voice”", voice="unreadable")
 
     def boot():
         try:
@@ -39,10 +47,11 @@ def main():
                 voice.load()
             except (HostError, ValueError, KeyError):
                 # A profile that cannot be read must not quietly mean "anyone may speak".
-                host.status("error", "Your voice profile can't be read. Teach me your voice again.", voice="unreadable")
-                return
-            state["ready"] = True
-            host.status("ready", "Ready" if voice.enrolled else "Ready. Teach me your voice from the menu", enrolled=voice.enrolled)
+                state["unreadable"] = True
+                if voice.wanted:
+                    unreadable()
+                    return
+            ready()
         except (EngineError, HostError, OSError) as e:
             host.status("error", f"Could not start: {e}")
 
@@ -68,15 +77,15 @@ def main():
                 engines.rest()
 
     def on_speech(wav, started, wake=False):
-        if wake and not voice.enrolled:
+        if wake and not voice.checking:
             return  # an open microphone is only for a voice we know
-        text = agent.hear(wav)
+        text = agent.hear(wav, open_mic=wake)
         if wake:
             if text is None or not parse.WAKE.match(text):
                 return  # someone else, or not talking to us: say nothing, keep nothing
             text = parse.WAKE.sub("", text)
         if text is None:
-            host.status("error", "I only take commands from my owner's voice", voice="rejected")
+            host.status("error", "That didn't sound like you. You can turn this check off in the menu", voice="rejected")
             return
         host.status("heard", text, ms=round((time.monotonic() - started) * 1000))
         agent.run(text, started)
@@ -132,6 +141,10 @@ def main():
                 jobs.put(lambda text=event["text"], now=now: agent.run(text, now))
             elif kind == "confirming":
                 state["confirming"] = bool(event.get("on"))
+            elif kind == "voice_check":
+                voice.wanted = event.get("on") is not False
+                if state["unreadable"] and not voice.enrolled:
+                    unreadable() if voice.wanted else ready()
             elif kind == "cancel":
                 agent.cancelled.set()
                 agent.numbers = None  # Escape also clears the numbers or grid from the screen

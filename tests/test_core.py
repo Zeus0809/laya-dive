@@ -352,6 +352,23 @@ class WrongVoice(unittest.TestCase):
         v.allows.side_effect = RuntimeError("broken")
         self.assertIsNone(self.heard(v))
 
+    def test_optional(self):
+        v = Voice("none", None)
+        self.assertFalse(v.checking)  # nothing taught
+        v.profile, v.threshold = [1.0, 0.0], 0.55
+        self.assertTrue(v.checking)  # on until the host says otherwise
+        with mock.patch.object(v, "embed", return_value=[0.1, 0.99]):
+            self.assertIsNone(self.heard(v))
+            v.wanted = False
+            self.assertEqual(self.heard(v), "open safari")
+
+    def test_an_open_microphone_is_stricter(self):
+        v = Voice("none", None)
+        v.profile, v.threshold = [1.0, 0.0], 0.55
+        for score, held, hands_free in ((0.6, True, True), (0.45, True, False), (0.35, False, False)):
+            with mock.patch.object(v, "embed", return_value=[score, 0.0]):
+                self.assertEqual((v.allows(b""), v.allows(b"", open_mic=True)), (held, hands_free), score)
+
 
 class Protocol(unittest.TestCase):
     def test_refuses_calls_outside_the_list(self):
