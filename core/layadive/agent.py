@@ -522,6 +522,10 @@ class Agent:
 
     def arrive(self, before, longest=4.0):
         """Waits until a page that was just opened has replaced what was in front, then until it is still."""
+        now = self.host.call("frontmost")
+        if now["id"] != before["id"]:
+            # The browser came forward, perhaps still showing its old tab. That page must not be mistaken for the new one.
+            before, longest = now, 1.5
         end = time.monotonic() + longest
         while time.monotonic() < end and self.host.call("frontmost") == before:
             if self.cancelled.wait(0.1):

@@ -132,6 +132,19 @@ class Page(unittest.TestCase):
                            ("click the last link", [5]), ("click the first bread video", [5]), ("click the third video", [])):  # fmt: skip
             self.assertEqual(self.pressed(said, page)[0], want, said)
 
+    def test_the_browsers_old_tab_is_not_the_new_page(self):
+        a, seen = agent(self.IT), []
+        fronts = iter([{"id": "chrome", "title": "Old tab"}] * 3 + [{"id": "chrome", "title": "pancakes - Google Search"}])
+
+        def front(name, **_):
+            seen.append(next(fronts))
+            return seen[-1]
+
+        with mock.patch.object(a.host, "call", side_effect=front), mock.patch.object(a, "settle") as settle, mock.patch.object(a.cancelled, "wait", return_value=False):
+            a.arrive({"id": "notes", "title": "Notes"})
+        self.assertEqual(seen[-1]["title"], "pancakes - Google Search")
+        settle.assert_called_once()
+
     def test_escape_while_a_page_loads(self):
         a = agent(self.IT, elements=self.PAGE)
         with mock.patch.object(a, "settle", side_effect=a.cancelled.set):

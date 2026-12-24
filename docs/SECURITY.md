@@ -25,7 +25,7 @@ LayaDive can click, type and open things as you. This is what stops others from 
 - Its code, Python, engines and models are sealed by the app's signature. It checks the seal at every start and refuses to run if a file was changed, added or removed.
 - The hardened runtime stops other programs from loading code into it.
 - The model servers listen only on this Mac, on random ports, with a new random key (or, for Whisper, a random address) each launch. Every connection is checked to end at LayaDive's own server, because another program can listen on the same port and make up what you "said".
-- `scripts/setup-mac.sh` checks each download against a pinned SHA-256 and deletes any that differ. The model files hold weights, not Python code.
+- `scripts/setup-mac.sh` checks every model, engine and Python package that goes into the app against a pinned SHA-256 and deletes any that differ. The model files hold weights, not Python code. Three things are not pinned here: Python itself, which `uv` checks against its own list, `cmake`, which only builds Whisper, and the extra packages for training.
 
 ## What it doesn't protect against
 
