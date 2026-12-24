@@ -1,0 +1,63 @@
+dev	open safari	open_app
+dev	close telegram	quit_app
+dev	bring up my downloads	open_folder
+dev	take me to github	open_website
+dev	look up the weather in berlin	web_search
+dev	put this window on the left half	window
+dev	turn it down a bit	system
+dev	hit the send button	click
+dev	write hello how are you	type_text
+dev	open the laya dive project in vs code	open_project
+dev	pull the remote branches	git
+dev	review the latest pull request	review_pr
+dev	i was talking to my friend yesterday	none
+dev	shut down spotify	quit_app
+dev	switch over to chrome	open_app
+dev	google how to boil an egg	web_search
+dev	press the blue sign in link	click
+dev	scroll down	scroll
+dev	copy that	shortcut
+dev	open a new tab	shortcut
+dev	pause the music	media
+dev	skip this song	media
+dev	what branch am i on	git
+dev	show me my documents folder	open_folder
+dev	it's really cold outside today	none
+test	fire up telegram	open_app
+test	get rid of postman	quit_app
+test	i need the calculator	open_app
+test	can you close microsoft word for me	quit_app
+test	show me what's in documents	open_folder
+test	go to the desktop folder	open_folder
+test	pull up youtube	open_website
+test	head over to hacker news	open_website
+test	find me cheap flights to lisbon online	web_search
+test	search for swift concurrency tutorials	web_search
+test	make this window full size	window
+test	snap this to the right side	window
+test	minimize this	window
+test	mute the sound	system
+test	switch to dark mode	system
+test	lock my screen	system
+test	set the volume to thirty percent	system
+test	tap on settings	click
+test	choose the second option in the menu	click
+test	type my name is john	type_text
+test	enter the words best regards	type_text
+test	go down the page a little	scroll
+test	scroll back up to the top	scroll
+test	undo that	shortcut
+test	paste it here	shortcut
+test	save the file	shortcut
+test	next track please	media
+test	resume playback	media
+test	load up my garden planner project	open_project
+test	open tic tac toe in the editor	open_project
+test	fetch the newest changes from origin	git
+test	check out the main branch	git
+test	is my repo up to date	git
+test	take a look at pull request twelve and tell me if it's any good	review_pr
+test	summarize the open pr	review_pr
+test	so then she said she would come over later	none
+test	thanks that's great	none
+test	we should get lunch tomorrow	none

@@ -1,0 +1,284 @@
+import AppKit
+import CoreAudio
+import AudioToolbox
+
+/// Carries out the calls in core/layadive/host.py. Arguments are checked here again: the core is
+/// treated as a caller to be verified, not trusted.
+final class Actions {
+    var confirm: (String) -> Bool = { _ in false }
+    private var apps: [String: URL] = [:]
+    private let editors = ["Visual Studio Code", "Cursor", "Xcode", "IntelliJ IDEA", "Zed", "Sublime Text"]
+    static let risky = try! NSRegularExpression(pattern: #"\b(send|delete|remove|erase|buy|pay|purchase|order|checkout|submit|post|publish|transfer|merge|approve|unsubscribe|sign out|log out|empty|discard|reset|uninstall|confirm|deactivate|tweet|donate|withdraw|allow|grant)\b"#, options: .caseInsensitive)
+
+    func perform(_ call: String, _ a: [String: Any]) throws -> Any {
+        func string(_ k: String) throws -> String {
+            guard let s = a[k] as? String, !s.isEmpty else { throw Fail("Missing \(k)") }
+            return s
+        }
+        switch call {
+        case "list_apps": return listApps()
+        case "frontmost":
+            let app = try Elements.front()
+            let title = Elements.window(of: app).flatMap { Elements.attr($0, kAXTitleAttribute) as? String } ?? ""
+            return ["name": app.localizedName ?? "", "id": app.bundleIdentifier ?? "", "title": title]
+        case "open_app": try openApp(string("id"))
+        case "quit_app": try quitApp(string("id"))
+        case "open_path": try openPath(string("path"), a["app"] as? String)
+        case "open_url":
+            guard let u = URL(string: try string("url")), ["http", "https"].contains(u.scheme?.lowercased()), u.host != nil, u.user == nil else { throw Fail("I only open web pages") }
+            guard NSWorkspace.shared.open(u) else { throw Fail("The browser didn't open") }
+            if let browser = NSWorkspace.shared.urlForApplication(toOpen: u).flatMap({ Bundle(url: $0)?.bundleIdentifier }) { waitForFront(browser) }
+        case "window": try window(string("action"))
+        case "system": try system(string("action"), a["value"] as? Int)
+        case "media":
+            guard let key = ["playpause": 16, "next": 17, "previous": 18][try string("action")] else { throw Fail("Unknown media action") }
+            Keys.special(Int32(key))
+        case "shortcut": try Keys.shortcut(string("name"))
+        case "scroll": try scroll(string("direction"))
+        case "type_text": try Keys.type(string("text"))
+        case "elements": return try Elements.read().map { ["id": $0.id, "label": $0.label, "role": $0.role] }
+        case "press":
+            guard let id = a["id"] as? Int, let e = Elements.get(id) else { throw Fail("That control is gone") }
+            if Self.risky.firstMatch(in: e.label, range: NSRange(e.label.startIndex..., in: e.label)) != nil, !confirm("Click “\(e.label.prefix(80))”?") { throw Fail("Okay, I didn't click it") }
+            try Elements.press(e)
+        case "confirm": return confirm(String(try string("text").prefix(1500)))
+        case "vault_get": return try Vault.get(string("name")) ?? NSNull()
+        case "vault_set": try Vault.set(string("name"), string("text"))
+        default: throw Fail("That isn't something I'm allowed to do")
+        }
+        return true
+    }
+
+    // Apps
+
+    private func listApps() -> [[String: Any]] {
+        let fm = FileManager.default
+        var found: [String: (String, URL)] = [:]
+        let dirs = ["/Applications", "/Applications/Utilities", "/System/Applications", "/System/Applications/Utilities", fm.homeDirectoryForCurrentUser.path + "/Applications"]
+        var urls = dirs.flatMap { d in ((try? fm.contentsOfDirectory(atPath: d)) ?? []).filter { $0.hasSuffix(".app") }.map { URL(fileURLWithPath: d).appendingPathComponent($0) } }
+        urls.append(URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app"))
+        for u in urls {
+            guard let id = Bundle(url: u)?.bundleIdentifier, id != Bundle.main.bundleIdentifier, found[id] == nil else { continue }
+            found[id] = (fm.displayName(atPath: u.path).replacingOccurrences(of: ".app", with: ""), u)
+        }
+        let running = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
+        DispatchQueue.main.sync { apps = found.mapValues(\.1) }
+        return found.map { ["id": $0.key, "name": $0.value.0, "running": running.contains($0.key)] }.sorted { ($0["name"] as! String) < ($1["name"] as! String) }
+    }
+
+    private func openApp(_ id: String) throws {
+        guard let url = DispatchQueue.main.sync(execute: { apps[id] }) else { throw Fail("That app isn't installed") }
+        try open(url, [])
+        waitForFront(id)
+    }
+
+    private func open(_ app: URL, _ files: [URL]) throws {
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = true
+        let done = DispatchSemaphore(value: 0)
+        var problem: Error?
+        let finish: (NSRunningApplication?, Error?) -> Void = { _, e in problem = e; done.signal() }
+        if files.isEmpty { NSWorkspace.shared.openApplication(at: app, configuration: config, completionHandler: finish) }
+        else { NSWorkspace.shared.open(files, withApplicationAt: app, configuration: config, completionHandler: finish) }
+        if done.wait(timeout: .now() + 8) == .timedOut { throw Fail("It's taking a while to open") }
+        if problem != nil { throw Fail("macOS couldn't open it") }
+    }
+
+    /// The next step may type or click, so it must not start before the app is in front.
+    private func waitForFront(_ id: String) {
+        let end = Date().addingTimeInterval(3)
+        while Date() < end, NSWorkspace.shared.frontmostApplication?.bundleIdentifier != id { usleep(10000) }
+    }
+
+    private func quitApp(_ id: String) throws {
+        if id == "com.apple.finder" { throw Fail("Finder stays open") }
+        let running = NSRunningApplication.runningApplications(withBundleIdentifier: id)
+        guard !running.isEmpty else { throw Fail("It isn't running") }
+        // A polite request: the app can still ask about unsaved work.
+        for app in running where !app.terminate() { throw Fail("\(app.localizedName ?? "It") didn't want to quit") }
+    }
+
+    private func openPath(_ path: String, _ editor: String?) throws {
+        let url = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        var isDir: ObjCBool = false
+        guard url.path == "/Applications" || url.path == home || url.path.hasPrefix(home + "/"), FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) else { throw Fail("I can't find that folder") }
+        if !isDir.boolValue {
+            guard url.path.hasPrefix(home + "/Library/Application Support/LayaDive/reviews/"), url.pathExtension == "md" else { throw Fail("I only open folders") }
+        }
+        // Opening an app or a package as if it were a folder would run it.
+        if NSWorkspace.shared.isFilePackage(atPath: url.path) { throw Fail("I only open folders") }
+        guard let editor else {
+            guard isDir.boolValue, NSWorkspace.shared.open(url) else { throw Fail("Finder couldn't open it") }
+            waitForFront("com.apple.finder")
+            return
+        }
+        guard editors.contains(editor), let app = apps.first(where: { $0.value.deletingPathExtension().lastPathComponent == editor }) else { throw Fail("\(editor) isn't installed") }
+        try open(app.value, [url])
+        waitForFront(app.key)
+    }
+
+    // Windows
+
+    private func window(_ action: String) throws {
+        let app = try Elements.front()
+        guard let w = Elements.window(of: app) else { throw Fail("There's no window to move") }
+        if ["left", "right", "top", "bottom", "maximize", "center", "minimize"].contains(action), Elements.attr(w, "AXFullScreen") as? Bool == true {
+            AXUIElementSetAttributeValue(w, "AXFullScreen" as CFString, kCFBooleanFalse)
+            // The window refuses to move until macOS has finished its full-screen animation.
+            let end = Date().addingTimeInterval(3)
+            var can = DarwinBoolean(false)
+            while Date() < end, !can.boolValue {
+                usleep(50000)
+                AXUIElementIsAttributeSettable(w, kAXPositionAttribute as CFString, &can)
+            }
+            usleep(250_000)
+        }
+        try Elements.still(app) { try arrange(w, app, action) }
+    }
+
+    private func arrange(_ w: AXUIElement, _ app: NSRunningApplication, _ action: String) throws {
+        var moved = true
+        func set(_ r: CGRect) {
+            var p = r.origin, s = r.size
+            let position = AXValueCreate(.cgPoint, &p)!, size = AXValueCreate(.cgSize, &s)!
+            // Size, move, size: a window is clamped to the screen it is on at each step.
+            AXUIElementSetAttributeValue(w, kAXSizeAttribute as CFString, size)
+            AXUIElementSetAttributeValue(w, kAXPositionAttribute as CFString, position)
+            AXUIElementSetAttributeValue(w, kAXSizeAttribute as CFString, size)
+            moved = Elements.frame(Elements.attr(w, kAXPositionAttribute), Elements.attr(w, kAXSizeAttribute)).map {
+                // Some windows have a smallest size, so a wider one is fine as long as it sits where it was put.
+                abs($0.minX - r.minX) < 40 || (abs($0.maxX - r.maxX) < 40 && $0.minX > r.minX - r.width / 3)
+            } ?? false
+        }
+        guard let now = Elements.frame(Elements.attr(w, kAXPositionAttribute), Elements.attr(w, kAXSizeAttribute)) else { throw Fail("This window can't be moved") }
+        let top = NSScreen.screens.first?.frame.maxY ?? 0
+        let areas = NSScreen.screens.map { CGRect(x: $0.visibleFrame.minX, y: top - $0.visibleFrame.maxY, width: $0.visibleFrame.width, height: $0.visibleFrame.height) }
+        func shared(_ r: CGRect) -> CGFloat { let i = r.intersection(now); return i.isNull ? 0 : i.width * i.height }
+        guard let area = areas.max(by: { shared($0) < shared($1) }) else { throw Fail("No screen") }
+        switch action {
+        case "left": set(CGRect(x: area.minX, y: area.minY, width: area.width / 2, height: area.height))
+        case "right": set(CGRect(x: area.midX, y: area.minY, width: area.width / 2, height: area.height))
+        case "top": set(CGRect(x: area.minX, y: area.minY, width: area.width, height: area.height / 2))
+        case "bottom": set(CGRect(x: area.minX, y: area.midY, width: area.width, height: area.height / 2))
+        case "maximize": set(area)
+        case "center": set(CGRect(x: area.minX + area.width * 0.15, y: area.minY + area.height * 0.08, width: area.width * 0.7, height: area.height * 0.84))
+        case "minimize":
+            guard AXUIElementSetAttributeValue(w, kAXMinimizedAttribute as CFString, kCFBooleanTrue) == .success else { throw Fail("This window can't be minimized") }
+        case "fullscreen":
+            let on = Elements.attr(w, "AXFullScreen") as? Bool ?? false
+            guard AXUIElementSetAttributeValue(w, "AXFullScreen" as CFString, (!on) as CFBoolean) == .success else { throw Fail("This window has no full screen") }
+        case "close":
+            guard let b = Elements.element(w, kAXCloseButtonAttribute), AXUIElementPerformAction(b, kAXPressAction as CFString) == .success else { throw Fail("This window can't be closed") }
+        case "next":
+            let all = (Elements.attr(AXUIElementCreateApplication(app.processIdentifier), kAXWindowsAttribute) as? [AXUIElement]) ?? []
+            guard all.count > 1, let last = all.last else { throw Fail("There's only one window") }
+            AXUIElementPerformAction(last, kAXRaiseAction as CFString)
+        default: throw Fail("Unknown window action")
+        }
+        if !moved { throw Fail("\(app.localizedName ?? "The app") didn't let me move its window") }
+    }
+
+    private func scroll(_ direction: String) throws {
+        let app = try Elements.front()
+        let steps: [String: (Int32, Int)] = ["down": (-120, 5), "up": (120, 5), "bottom": (-3000, 25), "top": (3000, 25)]
+        guard let (amount, times) = steps[direction] else { throw Fail("Unknown direction") }
+        guard let w = Elements.window(of: app), let f = Elements.frame(Elements.attr(w, kAXPositionAttribute), Elements.attr(w, kAXSizeAttribute)) else { throw Fail("There's nothing to scroll") }
+        for _ in 0 ..< times {
+            let e = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: amount, wheel2: 0, wheel3: 0)
+            e?.location = CGPoint(x: f.midX, y: f.midY)
+            e?.postToPid(app.processIdentifier)
+            usleep(8000)
+        }
+    }
+
+    // System
+
+    private func system(_ action: String, _ value: Int?) throws {
+        switch action {
+        case "volume": try setVolume(Float(max(0, min(100, value ?? 50))) / 100)
+        case "volume_up", "volume_down": try setVolume(max(0, min(1, volume() + (action == "volume_up" ? 0.12 : -0.12))))
+        case "mute", "unmute":
+            var on: UInt32 = action == "mute" ? 1 : 0
+            var addr = address(kAudioDevicePropertyMute)
+            guard AudioObjectSetPropertyData(try output(), &addr, 0, nil, 4, &on) == noErr else { throw Fail("This speaker can't be muted") }
+        case "dark", "light", "toggle_dark":
+            let to = action == "toggle_dark" ? "not dark mode" : action == "dark" ? "true" : "false"
+            var problem: NSDictionary?
+            DispatchQueue.main.sync { _ = NSAppleScript(source: "tell application \"System Events\" to tell appearance preferences to set dark mode to \(to)")?.executeAndReturnError(&problem) }
+            if problem != nil { throw Fail("I couldn't change the appearance") }
+        case "lock": Keys.press(12, [.maskCommand, .maskControl]) // Control-Command-Q
+        case "sleep": try tool("/usr/bin/pmset", ["displaysleepnow"])
+        case "screenshot":
+            let f = DateFormatter()
+            f.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
+            try tool("/usr/sbin/screencapture", ["-x", FileManager.default.homeDirectoryForCurrentUser.path + "/Desktop/Screenshot \(f.string(from: Date())).png"])
+        case "brightness_up", "brightness_down": for _ in 0 ..< 2 { Keys.special(action == "brightness_up" ? 2 : 3) }
+        default: throw Fail("Unknown system action")
+        }
+    }
+
+    private func tool(_ path: String, _ args: [String]) throws {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: path)
+        p.arguments = args
+        try p.run()
+        p.waitUntilExit()
+        if p.terminationStatus != 0 { throw Fail("That didn't work") }
+    }
+
+    private func address(_ selector: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {
+        AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioDevicePropertyScopeOutput, mElement: kAudioObjectPropertyElementMain)
+    }
+
+    private func output() throws -> AudioDeviceID {
+        var id = AudioDeviceID(0), size = UInt32(4)
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &id) == noErr else { throw Fail("No speaker found") }
+        return id
+    }
+
+    private func volume() throws -> Float {
+        var v = Float32(0), size = UInt32(4)
+        var addr = address(kAudioHardwareServiceDeviceProperty_VirtualMainVolume)
+        guard AudioObjectGetPropertyData(try output(), &addr, 0, nil, &size, &v) == noErr else { throw Fail("This speaker has no volume control") }
+        return v
+    }
+
+    private func setVolume(_ to: Float) throws {
+        var v = to, off = UInt32(0)
+        var addr = address(kAudioHardwareServiceDeviceProperty_VirtualMainVolume), mute = address(kAudioDevicePropertyMute)
+        guard AudioObjectSetPropertyData(try output(), &addr, 0, nil, 4, &v) == noErr else { throw Fail("This speaker has no volume control") }
+        AudioObjectSetPropertyData(try output(), &mute, 0, nil, 4, &off)
+    }
+}
+
+/// The voice profile lives in the login keychain, readable only by this signed app.
+enum Vault {
+    private static func query(_ name: String) throws -> [CFString: Any] {
+        guard name == "voice" else { throw Fail("Unknown item") }
+        #if DEV
+        let account = name + "-test" // tests never touch the real profile
+        #else
+        let account = name
+        #endif
+        return [kSecClass: kSecClassGenericPassword, kSecAttrService: "dev.layadive.mac", kSecAttrAccount: account]
+    }
+
+    static func get(_ name: String) throws -> String? {
+        var q = try query(name)
+        q[kSecReturnData] = true
+        var out: AnyObject?
+        let status = SecItemCopyMatching(q as CFDictionary, &out)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess, let d = out as? Data else { throw Fail("The keychain didn't answer") }
+        return String(data: d, encoding: .utf8)
+    }
+
+    static func set(_ name: String, _ text: String) throws {
+        let q = try query(name), data = [kSecValueData: Data(text.utf8)]
+        var status = SecItemUpdate(q as CFDictionary, data as CFDictionary)
+        if status == errSecItemNotFound { status = SecItemAdd(q.merging(data) { $1 } as CFDictionary, nil) }
+        guard status == errSecSuccess else { throw Fail("The keychain didn't save it") }
+    }
+}
