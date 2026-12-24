@@ -140,7 +140,7 @@ def main():
                 return
             wake()
             if not silent(rest):
-                do(rest, started)
+                do(rest, started, wav)
             return
         if phrases.closes(text) or (phrases.nearly_closes(text) and len(wav) < SHORT and phrases.closes(again(wav, "close"))):  # anyone may stop it
             sleep()
@@ -170,13 +170,13 @@ def main():
         if not owner:
             host.status("idle", "That didn't sound like you")
             return
-        do(text, started)
+        do(text, started, wav)
 
-    def do(text, started):
+    def do(text, started, wav=None):
         """Queues a command. One broken off by a pause ("type in...") waits a few seconds for its other half."""
         half, state["half"] = state["half"], None
         if half and started - half[1] < WAIT:
-            text = parse.joined(half[0], text) or text
+            text, wav = parse.joined(half[0], text) or text, None
         if parse.HALF.match(parse.clean(text)):
             state["half"] = (text, started)
             host.status("heard", parse.clean(text).rstrip(" .,!?…-") + "…")
@@ -185,7 +185,7 @@ def main():
 
         def job():
             # Not if it was closed while this was waiting.
-            if any(action for _, action, _ in agent.run(text, started, still=lambda: state["awake"])):
+            if any(action for _, action, _ in agent.run(text, started, still=lambda: state["awake"], again=wav and (lambda hint: engines.transcribe(wav, hint)))):
                 state["active"] = time.monotonic()
 
         jobs.put(job)

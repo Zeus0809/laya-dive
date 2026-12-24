@@ -26,12 +26,12 @@ enum Pointer {
         }
     }
 
-    private static func onScreen(_ p: CGPoint) -> CGPoint {
+    private static func onScreen(_ p: CGPoint, sameOne: Bool = false) -> CGPoint {
         let top = NSScreen.screens.first?.frame.maxY ?? 0
         let all = NSScreen.screens.map { CGRect(x: $0.frame.minX, y: top - $0.frame.maxY, width: $0.frame.width, height: $0.frame.height) }
-        if all.contains(where: { $0.contains(p) }) { return p }
+        if !sameOne, all.contains(where: { $0.contains(p) }) { return p }
         guard let s = all.first(where: { $0.contains(here) }) ?? all.first else { return p }
-        return CGPoint(x: min(max(p.x, s.minX + 1), s.maxX - 2), y: min(max(p.y, s.minY + 1), s.maxY - 2))
+        return CGPoint(x: min(max(p.x, s.minX), s.maxX - 1), y: min(max(p.y, s.minY), s.maxY - 1)) // the last point, where a hidden Dock or menu bar appears
     }
 
     /// Where a control is now, scrolled into view and not hidden behind something else.
@@ -86,26 +86,40 @@ enum Pointer {
         post(.leftMouseUp, here)
     }
 
-    static func move(_ x: Double, _ y: Double) {
+    /// Points in an inch of the display the pointer is on, from the size the display reports.
+    static var perInch: Double {
+        var id = CGMainDisplayID(), n: UInt32 = 0
+        CGGetDisplaysWithPoint(here, 1, &id, &n)
+        let mm = CGDisplayScreenSize(id), b = CGDisplayBounds(id)
+        // The long side, whichever way the display is turned. Not the short one: beside a notch some of it can go unused.
+        let long = max(mm.width, mm.height) / 25.4
+        return long > 3 ? max(b.width, b.height) / long : 110
+    }
+
+    /// Returns how far it really went: the edge of the screen may be in the way.
+    static func move(_ x: Double, _ y: Double, toEdge: Bool = false) -> CGPoint {
         let p = here
-        glide(to: onScreen(CGPoint(x: p.x + x, y: p.y + y)), dragging: held)
+        glide(to: onScreen(CGPoint(x: p.x + x, y: p.y + y), sameOne: toEdge), dragging: held)
+        usleep(15000)
+        return CGPoint(x: here.x - p.x, y: here.y - p.y)
     }
 
     static func place(_ p: CGPoint) { glide(to: onScreen(p), dragging: held) }
 
-    static func drag(from: Int?, to: Int?, _ x: Double, _ y: Double) throws {
+    static func drag(from: Int?, to: Int?, _ x: Double, _ y: Double, toEdge: Bool = false) throws {
         let start = try from.map(spot) ?? here
         var end = CGPoint(x: start.x + x, y: start.y + y)
         if let to {
             guard let e = Elements.get(to) else { throw Fail("That control is gone") }
             end = Elements.point(e)
         }
-        try Guard.drop(onScreen(end))
+        end = onScreen(end, sameOne: toEdge)
+        try Guard.drop(end)
         try Guard.click(start)
         if held { try release() }
         post(.mouseMoved, start); usleep(40000)
         post(.leftMouseDown, start); usleep(150_000)
-        glide(to: onScreen(end), dragging: true, steps: 28)
+        glide(to: end, dragging: true, steps: 28)
         usleep(200_000)
         post(.leftMouseUp, here)
     }

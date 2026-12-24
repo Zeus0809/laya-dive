@@ -42,10 +42,15 @@ final class Actions {
             Overlay.shared.hide()
             try Pointer.act(string("action"), a["id"] as? Int, a["mods"] as? [String] ?? [])
         case "move":
-            if let to = a["place"] as? String { try place(to) } else { Pointer.move(a["x"] as? Double ?? 0, a["y"] as? Double ?? 0) }
+            if let to = a["place"] as? String { try place(to) } else {
+                let k = a["unit"] as? String == "in" ? Pointer.perInch : 1
+                let went = Pointer.move((a["x"] as? Double ?? 0) * k, (a["y"] as? Double ?? 0) * k, toEdge: a["edge"] as? Bool ?? false)
+                return ["x": went.x / k, "y": went.y / k]
+            }
         case "drag":
             Overlay.shared.hide()
-            try Pointer.drag(from: a["source"] as? Int, to: a["target"] as? Int, a["x"] as? Double ?? 0, a["y"] as? Double ?? 0)
+            let k = a["unit"] as? String == "in" ? Pointer.perInch : 1
+            try Pointer.drag(from: a["source"] as? Int, to: a["target"] as? Int, (a["x"] as? Double ?? 0) * k, (a["y"] as? Double ?? 0) * k, toEdge: a["edge"] as? Bool ?? false)
         case "overlay":
             switch try string("show") {
             case "numbers":
