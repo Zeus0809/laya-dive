@@ -106,10 +106,12 @@ class Agent:
             check.join()
         return text, not check or bool(verdict.get("ok"))
 
-    def run(self, text, started=None):
+    def run(self, text, started=None, still=lambda: True):
         """Carries out everything in one utterance. Returns the results, for tests and logs."""
         started = started or time.monotonic()
         self.cancelled.clear()
+        if not still():  # asked only now, or a stop that came just before the line above would be lost
+            return []
         steps = parse.sites(parse.steps(text), facts.SEARCHES)
         if not steps:
             self.host.status("idle")
@@ -574,8 +576,10 @@ class Agent:
             now = self._look(**how)
             if now is None or any(now.get(p) != before.get(p) for p in parts):
                 return True  # changed, or impossible to tell
-            if time.monotonic() >= end or self.cancelled.wait(0.04):
+            if time.monotonic() >= end:
                 return False
+            if self.cancelled.wait(0.04):
+                return True  # stopped, so there is nothing to report
 
     def _check(self, kind, a):
         """Looks at the screen before an action. Returns a function that looks again afterwards: it raises when the action
@@ -602,7 +606,7 @@ class Agent:
             def typed(_):
                 if before.get("role") in self.EDITABLE and "value" in before:
                     if not self._changed(before, ("value", "app", "focus"), 0.8):
-                        raise Refused("I typed it, but the text didn't appear")
+                        return doubt("I typed it, but I can't see the text")  # some editors don't show theirs to other apps
                 elif before.get("role") in ("AXWebArea", "AXWindow", "AXButton", "AXLink"):
                     return doubt("I typed it, but no text field is selected. Click into one first")
 

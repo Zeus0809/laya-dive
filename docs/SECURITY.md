@@ -21,7 +21,7 @@ LayaDive can click, type and open things as you. This is what stops others from 
 - It asks before pressing anything labelled like send, delete, buy, pay, post, merge or sign out. A language model rewords commands that aren't clear. Up to three harmless steps, such as opening an app, searching, scrolling or typing, start as soon as they are written. At the first step that isn't harmless, or the fourth, LayaDive stops, shows you everything that is left and waits for a yes. If what you said didn't sound like a command, it asks before the first step. It never adds a click or Enter without asking. Anyone may say no. A yes needs a click or your voice, begun after the question appeared, and a hedged answer isn't a yes. Until you answer, it can't click or press anything. If something else has come to the front by then, it does nothing.
 - It never types into password fields and strips line breaks from dictated text, so text can't submit itself.
 - It runs no shell, Git or other command-line tools for you.
-- After an action, LayaDive looks at the front window again to see whether anything changed. Text in the field you are editing is compared only as a scrambled number, inside the Mac app, and a password field isn't read at all.
+- After an action, LayaDive looks at the front window again to see whether anything changed. Text in the field you are editing is turned into a scrambled number first, and only that is compared. A password field isn't read at all.
 - Text on screen is never treated as an instruction: the language model sees only what you said, the names of your apps and which one is in front.
 
 **The app itself**

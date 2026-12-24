@@ -27,13 +27,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             hud.show("mic.slash.fill", "\(mic.source) gives only silence", "Check System Settings > Sound > Input", color: .systemOrange, for: 8)
         }
         core.onStatus = { [weak self] m in self?.status(m) }
-        core.onExit = { [weak self] in self?.ready = false; self?.hud.show("xmark.octagon.fill", "LayaDive's core stopped", "Quit and open it again", color: .systemRed) }
+        core.onExit = { [weak self] in self?.ready = false; self?.awake = false; self?.mic.stop(); self?.hud.show("xmark.octagon.fill", "LayaDive's core stopped", "Quit and open it again", color: .systemRed) }
         core.actions.confirm = { [weak self] q in self?.confirm(q) ?? false }
         // Escape, watched but never swallowed: it stops what is running.
         let watch: (NSEvent) -> Void = { [weak self] e in self?.key(e) }
         monitors = [NSEvent.addGlobalMonitorForEvents(matching: .keyDown, handler: watch) as Any,
                     NSEvent.addLocalMonitorForEvents(matching: .keyDown) { watch($0); return $0 } as Any]
         watchLock()
+        watchMicrophone()
         // Browsers get ready to be read as soon as they come to the front, not when a click is waiting.
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: nil) { n in
             guard let a = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication, a.processIdentifier != getpid() else { return }
@@ -53,6 +54,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             DevChannel.open(self.core)
             #endif
         }
+    }
+
+    /// The microphone stays open for hours, so it may be unplugged, or the Mac may sleep, in between.
+    private func watchMicrophone() {
+        let again: (Notification) -> Void = { [weak self] _ in DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self?.listen() } }
+        for name in [Notification.Name.AVCaptureDeviceWasDisconnected, .AVCaptureSessionRuntimeError] { NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main, using: again) }
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main, using: again)
     }
 
     /// Nothing is listened to while the screen is locked, and the phrase is needed again afterwards.
@@ -143,6 +151,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         lesson = nil
         setup = nil
         Vault.mayLearn = []
+        if !ready { mic.stop() }
         hud.steady()
         if ready { hud.dismiss() } else { hud.show("waveform.badge.exclamationmark", "LayaDive needs both phrases before it can be used", "Choose “Record My Phrases…” from its menu", color: .systemOrange, for: 5) }
     }

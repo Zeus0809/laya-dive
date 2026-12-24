@@ -74,7 +74,7 @@ enum Elements {
     }
 
     // Checking that something happened. All of this is only ever compared with an earlier look, so contents are
-    // reduced to a hash and never leave the app.
+    // reduced to a hash, seeded anew at each launch, before the core gets them.
 
     static func look(deep: Bool, fresh: Bool, marking: Bool, tabs counting: Bool) -> [String: Any] {
         guard let app = try? front() else { return ["app": ""] }
@@ -86,13 +86,14 @@ enum Elements {
             out["role"] = attr(f, kAXRoleAttribute) as? String ?? ""
             out["focus"] = "\(CFHash(f))"
             let hidden = attr(f, kAXSubroleAttribute) as? String == "AXSecureTextField"
-            if !hidden, let v = attr(f, kAXValueAttribute) as? String { out["value"] = "\(v.count) \(v.hashValue)" }
+            if !hidden, let v = attr(f, kAXValueAttribute) as? String { out["value"] = "\(v.hashValue)" }
         }
         if counting, let w { out["tabs"] = tabs(w) }
         if marking { out["moved"] = mark(app.processIdentifier) > 0 ? false : NSNull() } else { out["moved"] = moved() ?? NSNull() as Any }
         if deep {
-            if fresh { _ = try? read() }
-            lock.lock(); let all = last.values.filter { $0.role != "menu" }.sorted { $0.id < $1.id }; lock.unlock()
+            // A fresh look isn't kept: the ids handed out earlier must go on meaning the same controls.
+            lock.lock(); let known = Array(last.values); lock.unlock()
+            let all = (fresh ? (try? read(keep: false)) ?? [] : known).filter { $0.role != "menu" }.sorted { $0.id < $1.id }
             var h = Hasher()
             for e in all { h.combine(e.label); h.combine(e.role); h.combine(e.state); h.combine(Int(e.frame.minX)); h.combine(Int(e.frame.minY)) }
             out["deep"] = "\(all.count) \(h.finalize())"
@@ -198,7 +199,7 @@ enum Elements {
     private static let wanted = [kAXRoleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute, kAXPositionAttribute, kAXSizeAttribute,
                                  kAXChildrenAttribute, "AXPlaceholderValue", kAXHelpAttribute, kAXSubroleAttribute, "AXVisibleChildren"] as CFArray
 
-    static func read(limit: Int = 350, budget: TimeInterval = 0.9, unnamed: Bool = false) throws -> [Element] {
+    static func read(limit: Int = 350, budget: TimeInterval = 0.9, unnamed: Bool = false, keep: Bool = true) throws -> [Element] {
         let app = try front()
         let ax = AXUIElementCreateApplication(app.processIdentifier)
         guard let window = window(of: app) else { throw Fail("\(app.localizedName ?? "This app") has no window open") }
@@ -243,7 +244,7 @@ enum Elements {
             out += ocr(bounds, app.processIdentifier, from: 0)
         }
         out += below
-        lock.lock(); last = Dictionary(uniqueKeysWithValues: out.map { ($0.id, $0) }); lock.unlock()
+        if keep { lock.lock(); last = Dictionary(uniqueKeysWithValues: out.map { ($0.id, $0) }); lock.unlock() }
         return out
     }
 

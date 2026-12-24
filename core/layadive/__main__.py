@@ -184,9 +184,8 @@ def main():
         host.status("heard", text, ms=round((time.monotonic() - started) * 1000))
 
         def job():
-            if not state["awake"]:
-                return  # closed while this was waiting
-            if any(action for _, action, _ in agent.run(text, started)):
+            # Not if it was closed while this was waiting.
+            if any(action for _, action, _ in agent.run(text, started, still=lambda: state["awake"])):
                 state["active"] = time.monotonic()
 
         jobs.put(job)

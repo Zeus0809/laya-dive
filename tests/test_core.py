@@ -406,7 +406,7 @@ class Checking(unittest.TestCase):
             self.assertEqual(self.said(text, laya)[1][:2], ("done", True), text)
 
     def test_what_left_no_trace_is_not_reported_as_done(self):
-        for text, laya, want in (("scroll down", None, ("done", False)), ("new tab", None, ("done", False)), ("quit telegram", "quit_app", ("done", False)), ("type hello", None, ("error", None)), ("open Notes", None, ("error", None))):
+        for text, laya, want in (("scroll down", None, ("done", False)), ("new tab", None, ("done", False)), ("quit telegram", "quit_app", ("done", False)), ("type hello", None, ("done", False)), ("open Notes", None, ("error", None))):
             self.assertEqual(self.said(text, laya, works=False)[1][:2], want, text)
 
     def test_no_warning_when_tabs_cannot_be_counted(self):
@@ -422,6 +422,11 @@ class Checking(unittest.TestCase):
     def test_a_later_step_does_not_follow_a_failure(self):
         a, _ = self.said("open Notes and type hello", works=False)
         self.assertEqual([c[0] for c in a.host.acted], ["open_app"])
+
+    def test_closed_at_the_last_moment(self):
+        a = agent()
+        a.run("scroll down", still=lambda: False)
+        self.assertEqual(a.host.acted, [])
 
     def test_a_host_that_cannot_look(self):
         a = agent()
