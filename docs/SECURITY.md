@@ -7,15 +7,16 @@ LayaDive can click, type and open things as you. This is what stops others from 
 **Who can command it**
 - The normal build takes commands only from the microphone while right ⌘ is held (or in hands-free mode, if you turn it on). It has no network port, socket or script interface for commands.
 - Once your voice is taught, every command is compared with it. A failed or broken check means no. No settings file can turn it off.
-- Teaching a new voice over an old one needs Touch ID or your Mac password.
+- Teaching a new voice over an old one needs Touch ID or your Mac password. The Mac part checks this itself, so the core can't save a voice without a lesson.
+- While the Mac is locked it does nothing, and hands-free listening stops.
 - The voice profile is 512 numbers in your login keychain. Recordings are never written to disk.
 
 **What it can do**
 - The core can ask the Mac part only for the fixed calls in `core/layadive/host.py`. The Mac part checks every argument again.
 - It can press any key and click anywhere, so the Mac part decides what is allowed, whatever the core or a model asks for (`mac/Sources/Guard.swift`):
-  - **Never:** Passwords, Keychain Access and common password managers, Disk Utility, installers, macOS's own password and permission windows, the privacy, security, login, sharing and account pages of System Settings, and LayaDive's own questions.
+  - **Never:** Passwords, Keychain Access and common password managers, Disk Utility, installers, macOS's own password and permission windows, the privacy, security, login, network, sharing and account pages of System Settings, and LayaDive's own questions.
   - **Asks first:** Return in a terminal, pasting several lines into one, moving files to the Trash or emptying it, logging out, and Return or Space when the button it would press sounds risky.
-- It asks before pressing anything labelled like send, delete, buy, pay, post, merge or sign out, and before any multi-step plan. Anyone may say no. A yes needs a click or your voice, recorded after the question appeared.
+- It asks before pressing anything labelled like send, delete, buy, pay, post, merge or sign out, and before any multi-step plan. Anyone may say no. A yes needs a click or your voice, begun after the question appeared, and a hedged answer isn't a yes. Until you answer, it can't click or press anything. If something else has come to the front by then, it does nothing.
 - It never types into password fields and strips line breaks from dictated text, so text can't submit itself.
 - It runs no shell, Git or other command-line tools for you.
 - Text on screen is never treated as an instruction: the planner sees only what you said.
@@ -23,7 +24,7 @@ LayaDive can click, type and open things as you. This is what stops others from 
 **The app itself**
 - Its code, Python, engines and models are sealed by the app's signature. It checks the seal at every start and refuses to run if a file was changed, added or removed.
 - The hardened runtime stops other programs from loading code into it.
-- The model servers listen only on this Mac, on random ports, with a new random key (or, for Whisper, a random address) each launch.
+- The model servers listen only on this Mac, on random ports, with a new random key (or, for Whisper, a random address) each launch. Every connection is checked to end at LayaDive's own server, because another program can listen on the same port and make up what you "said".
 - `scripts/setup-mac.sh` checks each download against a pinned SHA-256 and deletes any that differ. The model files hold weights, not Python code.
 
 ## What it doesn't protect against

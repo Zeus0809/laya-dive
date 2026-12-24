@@ -29,6 +29,10 @@ Rules a host must keep, because the core relies on them:
 - ask the user before pressing a control whose label matches the risky words
 - refuse the places listed under "Never" in `docs/SECURITY.md`, and their Windows counterparts (Credential Manager, UAC, Windows Security, Disk Management)
 - never let a click or key press answer the host's own question
+- do nothing while the screen is locked, and save a voice (`vault_set`) only after a lesson, with Windows Hello if one is already known
+- ignore its own key presses when watching for the talk key and Escape
+
+In the core, `peer.py` must check with `GetExtendedTcpTable` that a model server's port belongs to our child process. Until then that check passes everything on Windows.
 - accept a spoken yes only from audio recorded after the question appeared
 - strip line breaks from typed text, and never type into a password field
 

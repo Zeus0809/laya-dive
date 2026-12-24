@@ -14,6 +14,7 @@ final class Actions {
             guard let s = a[k] as? String, !s.isEmpty else { throw Fail("Missing \(k)") }
             return s
         }
+        if Guard.locked, !["list_apps", "vault_get", "vault_set"].contains(call) { throw Fail("The Mac is locked") }
         switch call {
         case "list_apps": return listApps()
         case "frontmost":
@@ -310,6 +311,15 @@ enum Vault {
         return [kSecClass: kSecClassGenericPassword, kSecAttrService: "dev.layadive.mac", kSecAttrAccount: account]
     }
 
+    /// Set after a voice lesson, which itself needs Touch ID when a voice is already known. One save each.
+    static var mayLearn = false
+
+    /// Anything but a clear "not found" counts as yes, so a keychain problem can't be used to teach a new voice.
+    static var hasVoice: Bool {
+        guard let q = try? query("voice") else { return true }
+        return SecItemCopyMatching(q as CFDictionary, nil) != errSecItemNotFound
+    }
+
     static func get(_ name: String) throws -> String? {
         var q = try query(name)
         q[kSecReturnData] = true
@@ -321,6 +331,10 @@ enum Vault {
     }
 
     static func set(_ name: String, _ text: String) throws {
+        #if !DEV
+        guard mayLearn else { throw Fail("A new voice can only be saved after a lesson") }
+        mayLearn = false
+        #endif
         let q = try query(name), data = [kSecValueData: Data(text.utf8)]
         var status = SecItemUpdate(q as CFDictionary, data as CFDictionary)
         if status == errSecItemNotFound { status = SecItemAdd(q.merging(data) { $1 } as CFDictionary, nil) }

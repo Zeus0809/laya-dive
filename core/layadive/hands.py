@@ -83,14 +83,14 @@ SAY = {
     "select_to_end": r"(?:select|highlight) to (?:the )?(?:end|bottom)",
     "select_line": r"(?:select|highlight) (?:the|this|current|the current) line",
     "delete_word": r"(?:delete|erase|remove) (?:(?:the|that) )?(?:last|previous )?\s?word",
-    "delete_line": r"(?:delete|erase|remove|clear) (?:the|this|that|the current) line",
+    "delete_line": r"(?:delete|erase|remove|clear) (?:(?:the|this|that|the current) )?line",
     "new_line": r"new line|newline|line break|next line|new paragraph",
     "italic": r"(?:make (?:it|this|that) )?italics?", "bold": r"(?:make (?:it|this|that) )?bold", "underline": r"underline(?: (?:it|this|that))?",
     "hide_app": r"hide (?:this|the|this app|the app|it)", "hide_others": r"hide (?:the |all )?(?:others?|other apps|everything else)",
     "switch_app": r"switch apps?|(?:go (?:back )?to |switch (?:back )?to )?(?:the )?(?:last|previous) app",
     "spotlight": r"(?:open )?spotlight(?: search)?", "emoji": r"(?:open |show )?(?:the )?emojis?(?: picker| keyboard)?",
-    "next_space": r"(?:(?:go to |switch to )?(?:the )?next (?:space|desktop)|(?:move |go )?(?:one )?(?:space|desktop) (?:to the )?right)",
-    "previous_space": r"(?:(?:go to |switch to )?(?:the )?(?:previous|last) (?:space|desktop)|(?:move |go )?(?:one )?(?:space|desktop) (?:to the )?left)",
+    "next_space": r"(?:swipe left|(?:go to |switch to )?(?:the )?next (?:space|desktop)|(?:move |go )?(?:one )?(?:space|desktop) (?:to the )?right)",
+    "previous_space": r"(?:swipe right|(?:go to |switch to )?(?:the )?(?:previous|last) (?:space|desktop)|(?:move |go )?(?:one )?(?:space|desktop) (?:to the )?left)",
     "look_up": r"look up (?:this|that|the) word|define (?:this|that)(?: word)?", "force_quit_menu": r"(?:open |show )?(?:the )?force quit(?: menu| window)?",
     "address_bar": r"(?:go to |click |select )?(?:the )?(?:address|url|location) bar", "find_next": r"find (?:the )?next(?: one)?|next match",
     "zoom_reset": r"(?:actual|normal|reset) (?:size|zoom)|zoom reset|reset the zoom", "settings": r"(?:open )?(?:the )?(?:app|app's|this app's) (?:settings|preferences)",
@@ -185,7 +185,7 @@ def read(step):
     if m:
         return "select_text", {"text": m.group(2), "place": m.group(1).lower()}, "Moved the cursor"
     m = SELECT.match(text)
-    if m:
+    if m and not HERE.match(m.group(1)):
         return "select_text", {"text": m.group(1), "place": "select"}, "Selected"
     m = MOUSE.match(text)
     if m and not re.search(r"corner|edge|side|screen", text, re.I):
@@ -202,6 +202,12 @@ def read(step):
         x, y = STEP[m.group(1).lower()]
         return "drag", {"x": x * d, "y": y * d}, "Dragged"
     m = DRAG.match(text)
+    if m and re.fullmatch(r"(?:the |this |my )?window", m.group(1), re.I):
+        return None  # arranging windows has its own commands
+    way = m and re.fullmatch(r"(?:the )?(left|right)", m.group(2), re.I)
+    if way:  # a slider: "drag the volume to the right"
+        x, y = STEP[way.group(1).lower()]
+        return "drag", {"source": m.group(1), "x": x * 200, "y": y * 200}, "Dragged"
     if m:
         return "drag", {"source": m.group(1), "target": m.group(2)}, "Dragged"
     m = SCROLL.match(text)

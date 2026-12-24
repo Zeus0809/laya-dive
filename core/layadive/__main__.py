@@ -92,9 +92,10 @@ def main():
         said = parse.clean(text or "")
         if state["confirming"]:
             # Anyone may stop something. Only the owner may let it happen.
-            if parse.NO.match(said):
+            reply = parse.answer(text)
+            if reply is False:
                 host.status("answer", "", ok=False)
-            elif parse.YES.match(said):
+            elif reply:
                 host.status("answer", "", ok=True) if owner else host.status("unverified", "I couldn't tell that was you. Click Yes, or say “yes, go ahead”")
         elif parse.STOP.match(said.rstrip(" .!")):
             agent.cancelled.set()
@@ -133,6 +134,7 @@ def main():
                 state["confirming"] = bool(event.get("on"))
             elif kind == "cancel":
                 agent.cancelled.set()
+                agent.numbers = None  # Escape also clears the numbers or grid from the screen
             elif kind == "enroll":
                 wavs = [base64.b64decode(w) for w in event.get("wavs", [])][:10]
                 jobs.put(lambda wavs=wavs: enroll(wavs))

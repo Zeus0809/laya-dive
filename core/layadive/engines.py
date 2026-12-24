@@ -1,7 +1,8 @@
 """The local model servers: Laya (decisions), Whisper (speech) and a writer (planning).
 
 Each is a child process on 127.0.0.1 with a random port. The llama.cpp ones also get a random key
-per launch, because a web page in the user's browser can reach localhost. Nothing leaves the machine.
+per launch, because a web page in the user's browser can reach localhost. Each connection is checked
+to end at our own child process (peer.py). Nothing leaves the machine.
 """
 
 import http.client
@@ -16,6 +17,8 @@ import threading
 import time
 import uuid
 from pathlib import Path
+
+from . import peer
 
 EXE = ".exe" if sys.platform == "win32" else ""
 
@@ -62,6 +65,9 @@ class Server:
                         return self
                 except OSError:
                     pass
+                except EngineError:
+                    self.stop()
+                    raise
                 time.sleep(0.1)
             self.stop()
             raise EngineError(f"{self.name} did not start")
@@ -82,6 +88,12 @@ class Server:
         if conn is None or getattr(self.local, "port", None) != self.port:
             conn = self.local.conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)
             self.local.port = self.port
+        if conn.sock is None:
+            conn.connect()  # before anything is sent, the key included
+            if not self.proc or not peer.is_child(self.proc.pid, conn.sock):
+                conn.close()
+                self.local.conn = None
+                raise EngineError(f"Another program is answering in place of {self.name}, so I stopped")
         if conn.sock:
             conn.sock.settimeout(timeout)
         if self.key:

@@ -41,11 +41,11 @@ enum Pointer {
     }
 
     static func act(_ action: String, _ id: Int?, _ mods: [String]) throws {
-        if action == "up" { return try release(asking: true) }
+        if action == "up" { return try release() }
         let p = try id.map(spot) ?? here
         if action == "hover" { glide(to: p, dragging: held); return }
         let f = CGEventFlags(try mods.map { m in guard let x = flags[m] else { throw Fail("Unknown key \(m)") }; return x })
-        try Guard.click(p)
+        try Guard.click(p, known: id.flatMap { Elements.get($0)?.label } ?? "")
         if held { try release() }
         if id == nil, hypot(here.x - p.x, here.y - p.y) > 2 { post(.mouseMoved, p) } // a question may have moved the hand
         switch action {
@@ -68,13 +68,11 @@ enum Pointer {
         }
     }
 
-    private static func release(asking: Bool = false) throws {
+    private static func release() throws {
         guard held else { throw Fail("I'm not holding anything") }
-        if asking {
-            let p = here
-            do { try Guard.drop(p) } catch { letGoSafely(); throw error }
-            if hypot(here.x - p.x, here.y - p.y) > 2 { post(.leftMouseDragged, p) } // a click on Yes moved the pointer
-        }
+        let p = here
+        do { try Guard.drop(p) } catch { letGoSafely(); throw error }
+        if hypot(here.x - p.x, here.y - p.y) > 2 { post(.leftMouseDragged, p) } // a click on Yes moved the pointer
         held = false
         usleep(120_000)
         post(.leftMouseUp, here)

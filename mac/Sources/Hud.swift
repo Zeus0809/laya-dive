@@ -23,7 +23,7 @@ final class Hud {
         back.layer?.cornerRadius = 16
         back.layer?.masksToBounds = true
         label.font = .systemFont(ofSize: 15, weight: .medium)
-        label.maximumNumberOfLines = 10
+        label.maximumNumberOfLines = 0 // a question must never be cut short
         label.preferredMaxLayoutWidth = 330
         detail.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         detail.textColor = .secondaryLabelColor
@@ -99,5 +99,9 @@ final class Hud {
         a?(ok)
     }
 
-    @objc private func clicked(_ b: NSButton) { settle(b.tag == 1, by: "click") }
+    @objc private func clicked(_ b: NSButton) {
+        // Our own clicks never count as the user's answer.
+        if NSApp.currentEvent?.cgEvent?.getIntegerValueField(.eventSourceUnixProcessID) == Int64(getpid()) { return }
+        settle(b.tag == 1, by: "click")
+    }
 }

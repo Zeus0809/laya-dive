@@ -7,7 +7,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var item: NSStatusItem!
     private var monitors: [Any] = []
     private var held = false, enrolled = false, ready = false
-    private var handsFree = false, asked = Date.distantPast, heardSinceAsk = false
+    private var handsFree = false, asked = Date.distantPast, talking = Date.distantPast, heardSinceAsk = false
     private var lesson: [Data]?
     private let phrases = ["Open Safari and go to GitHub", "Close this window please", "Search for the weather this weekend", "Put this window on the left half", "Turn the volume down a little", "Click the search field and type hello"]
 
@@ -26,6 +26,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let watch: (NSEvent) -> Void = { [weak self] e in self?.key(e) }
         monitors = [NSEvent.addGlobalMonitorForEvents(matching: [.flagsChanged, .keyDown], handler: watch) as Any,
                     NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged, .keyDown]) { watch($0); return $0 } as Any]
+        watchLock()
         // Browsers get ready to be read as soon as they come to the front, not when a click is waiting.
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: nil) { n in
             guard let a = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication, a.processIdentifier != getpid() else { return }
@@ -43,14 +44,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    /// Hands-free listening stops while the screen is locked.
+    private func watchLock() {
+        for (name, locked) in [("com.apple.screenIsLocked", true), ("com.apple.screenIsUnlocked", false)] {
+            DistributedNotificationCenter.default().addObserver(forName: .init(name), object: nil, queue: .main) { [weak self] _ in
+                guard let self else { return }
+                if locked { held = false; mic.stop(); hud.settle(false) } else { resumeHandsFree() }
+            }
+        }
+    }
+
     func applicationWillTerminate(_ note: Notification) { mic.stop(); core.stop() }
 
     // Talking
 
     private func key(_ e: NSEvent) {
         if e.type == .keyDown {
+            // LayaDive's own typing must not cancel what the user is saying, nor its own Escape the steps after it.
+            if e.cgEvent?.getIntegerValueField(.eventSourceUnixProcessID) == Int64(getpid()) { return }
+            if lesson != nil {
+                held = false; mic.stop(); hud.steady()
+                if e.keyCode == 53 { lesson = nil; hud.dismiss(); resumeHandsFree() } else { prompt() }
+                return
+            }
             if held { held = false; mic.stop(); hud.steady(); hud.dismiss(); resumeHandsFree() }
-            if e.keyCode == 53 { core.send(["event": "cancel"]); hud.settle(false) }
+            if e.keyCode == 53 { core.send(["event": "cancel"]); hud.settle(false); DispatchQueue.global().async { Overlay.shared.hide() } }
             return
         }
         // Right Command. While a question is open there is nothing else to press it for, so left works too.
@@ -68,6 +86,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         do {
             try mic.start()
             held = true
+            talking = Date()
             hud.note("Listening…")
             hud.show("mic.fill", lesson.map { "Say: “\(phrases[$0.count])”" } ?? "Listening", color: .systemRed)
         } catch { hud.show("mic.slash.fill", "\(error)", color: .systemRed, for: 3) }
@@ -89,7 +108,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         guard let wav else { hud.show("mic", lesson == nil ? "Hold right ⌘ while you speak" : "That was too short, try again", for: 2); return }
         if lesson != nil { learn(wav); return }
-        heardSinceAsk = true
+        heardSinceAsk = hud.asking && talking > asked // words begun before the question can't answer it
         core.send(["event": "speech", "wav": wav.base64EncodedString()])
     }
 
@@ -98,7 +117,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // Learning the voice
 
     @objc private func teach() {
-        guard enrolled else { return startLesson() }
+        guard enrolled || Vault.hasVoice else { return startLesson() }
         // Otherwise anyone at the keyboard could replace the owner's voice with their own.
         LAContext().evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "replace the voice LayaDive obeys") { ok, _ in
             DispatchQueue.main.async { if ok { self.startLesson() } }
@@ -107,15 +126,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func startLesson() {
         lesson = []
-        hud.show("person.wave.2.fill", "Hold right ⌘ and say:\n“\(phrases[0])”", "1 of \(phrases.count)", color: .systemBlue)
+        prompt()
+    }
+
+    private func prompt() {
+        guard let n = lesson?.count else { return }
+        hud.show("person.wave.2.fill", "Hold right ⌘ and say:\n“\(phrases[n])”", "\(n + 1) of \(phrases.count) · Esc to stop", color: .systemBlue)
     }
 
     private func learn(_ wav: Data) {
         lesson!.append(wav)
         if lesson!.count < phrases.count {
-            hud.show("person.wave.2.fill", "Hold right ⌘ and say:\n“\(phrases[lesson!.count])”", "\(lesson!.count + 1) of \(phrases.count)", color: .systemBlue)
+            prompt()
         } else {
             hud.show("person.wave.2.fill", "Learning your voice…", color: .systemBlue)
+            Vault.mayLearn = true
             core.send(["event": "enroll", "wavs": lesson!.map { $0.base64EncodedString() }])
             lesson = nil
         }
@@ -152,9 +177,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func confirm(_ question: String) -> Bool {
         let done = DispatchSemaphore(value: 0)
         var ok = false
+        Guard.asking = true
+        defer { Guard.asking = false }
         core.send(["event": "confirming", "on": true])
         DispatchQueue.main.async {
             self.heardSinceAsk = false
+            self.asked = Date()
             self.hud.ask(question) { ok = $0; done.signal() }
             #if DEV
             DevChannel.log(["state": "asking", "text": question])

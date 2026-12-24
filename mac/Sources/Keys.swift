@@ -55,8 +55,10 @@ enum Keys {
         else { throw Fail("Your keyboard has no key for that") }
         for i in 0 ..< max(1, min(times, 30)) {
             if i > 0 { usleep(25000) }
-            try Guard.keys(mods, key) // every time: one yes is for one press, and the first may have changed what is in front
+            let before = Guard.asked
+            try Guard.keys(mods, key) // every time: the first press may have changed what is in front
             press(code, flags)
+            if Guard.asked != before, i + 1 < times { throw Fail("Pressed once. One yes is for one press, so say it again for the next") }
         }
         usleep(8000)
     }
@@ -97,8 +99,11 @@ enum Keys {
         let clean = text.unicodeScalars.map { CharacterSet.controlCharacters.contains($0) || CharacterSet.newlines.contains($0) ? " " : String($0) }.joined()
         let units = Array(String(clean.prefix(4000)).utf16)
         let source = CGEventSource(stateID: .privateState)
+        let app = try Elements.front().processIdentifier
         var i = 0
         while i < units.count {
+            // A password question can pop up halfway.
+            if IsSecureEventInputEnabled() || (try? Elements.front().processIdentifier) != app { throw Fail("Something else came to the front, so I stopped typing") }
             var end = min(i + 16, units.count)
             if end < units.count, UTF16.isLeadSurrogate(units[end - 1]) { end -= 1 }
             let part = Array(units[i ..< end])

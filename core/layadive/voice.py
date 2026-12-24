@@ -62,9 +62,9 @@ class Voice:
         own = [dot(v, mean([u for j, u in enumerate(vs) if j != i])) for i, v in enumerate(vs)]
         if min(own) < FLOOR:
             raise ValueError("Those phrases sounded too different from each other. Try again somewhere quieter")
-        self.profile = mean(vs)
-        self.threshold = max(FLOOR, min(CEILING, min(own) - 0.12))
-        self.vault.call("vault_set", name="voice", text=json.dumps({"profile": self.profile, "threshold": self.threshold}))
+        profile, threshold = mean(vs), max(FLOOR, min(CEILING, min(own) - 0.12))
+        self.vault.call("vault_set", name="voice", text=json.dumps({"profile": profile, "threshold": threshold}))
+        self.profile, self.threshold = profile, threshold  # only once the host has allowed and saved it
         return self.threshold
 
     def similarity(self, wav):

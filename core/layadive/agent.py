@@ -21,6 +21,7 @@ RISKY = re.compile(
     r"sign out|log out|empty|discard|reset|uninstall|confirm|deactivate|tweet|donate|withdraw)\b",
     re.I,
 )
+POWER = re.compile(r"^(?:(?:shut ?down|restart|reboot|power (?:off|down)|turn off)(?: (?:the|my|this))? (?:mac|macbook|computer|laptop|machine|system)|shut ?down|restart|reboot|power off)$", re.I)
 PRONOUN = re.compile(r"^(?:it|this|that|this one|that one|this app|the app|)$", re.I)
 SURE = 0.45
 
@@ -134,6 +135,8 @@ class Agent:
         return self.engines.decide(intent_request(step))["intent"]
 
     def resolve(self, step, first=True):
+        if POWER.match(step):
+            raise Unclear("I don't shut down or restart the Mac. Use the Apple menu")
         if self.numbers:
             n = hands.spoken_number(step)
             if n is not None:
@@ -141,6 +144,10 @@ class Agent:
         known = parse.exact(step)
         if known:
             return self._simple(*known)
+        once, n = hands.times(step)
+        known = parse.exact(once) if n > 1 else None
+        if known and known[0] in ("shortcut", "scroll"):  # "undo three times", "page down twice"
+            return self._simple(*known, **({"times": n} if known[0] == "shortcut" else {"amount": min(n, 10)}))
         said = hands.read(step)
         if said:
             action = self._by_hand(step, *said)
@@ -383,11 +390,11 @@ class Agent:
         if kind == "task":
             return self.plan(a["goal"])
         if kind == "open_project":
-            self.host.call("open_path", **a)
+            self.host.call("open_path", timeout=15, **a)
             return None
         # Anything the host may have to ask about first gets as long as the question stays open.
-        slow = kind in ("press", "pointer", "drag", "keys", "shortcut", "type_text")
-        out = self.host.call(kind, timeout=40 if slow else 12, **a)
+        slow = {"drag": 75}.get(kind, 40) if kind in ("press", "pointer", "drag", "keys", "shortcut", "type_text") else 15
+        out = self.host.call(kind, timeout=slow, **a)
         if kind == "overlay":
             self.numbers = [e["id"] for e in out] if a["show"] == "numbers" else "grid" if a["show"] == "grid" else None
             if self.numbers == []:
@@ -418,9 +425,11 @@ class Agent:
             steps = json.loads(self.engines.write(self.PLANNER, goal, 300, schema))["steps"][:8]
         except (ValueError, KeyError):
             steps = []
-        steps = [parse.clean(s)[:300] for s in steps if isinstance(s, str) and parse.clean(s)]
+        steps = [parse.clean(s)[:150] for s in steps if isinstance(s, str) and parse.clean(s)]
         if not steps:
             raise Unclear("I couldn't break that down into steps I can do")
+        if self.cancelled.is_set():
+            return "Stopped"
         if not self.host.call("confirm", timeout=60, text="Do this?\n" + "\n".join(f"{i + 1}. {s}" for i, s in enumerate(steps))):
             return "Okay, I won't"
         for i, s in enumerate(steps):

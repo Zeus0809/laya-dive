@@ -21,11 +21,12 @@ AFTER_DICTATION = re.compile(r"\s*,?\s+(?:and\s+)?then\s+|\s*,?\s+and\s+(?=(?:pr
 
 # Command verbs Whisper mistakes for everyday words, corrected only at the start of a step.
 MISHEARD = [
-    (re.compile(r"^(?:quick|quid|quits|quite)\s+(?=\w)", re.I), "quit "),
+    (re.compile(r"^(?:quick(?!\s+(?:look|note|time|action|start|access|search|open|tip))|quid|quits|quite)\s+(?=\w)", re.I), "quit "),
     (re.compile(r"^(?:clothes|clause|closed)\s+(?=\w)", re.I), "close "),
     (re.compile(r"^(?:opened|opening|hoping)\s+(?=\w)", re.I), "open "),
     # One movement said as two: "hold shift and click", "drag it and drop it on".
     (re.compile(r"\bhold(?: down)?(?: the)? (command|shift|option|control)(?: key)?(?: and|,) (?=(?:\w+[ -])?click)", re.I), r"\1 "),
+    (re.compile(r"\bhold(?: down)?(?: the)? (command|shift|option|control)(?: key)?(?: and|,) (?:press|hit|tap) (?:the )?", re.I), r"press \1 "),
     (re.compile(r"^(drag .+?)(?: and|,) drop (?:it |them )?(?:on ?to|into|on|in|to) ", re.I), r"\1 to "),
 ]
 
@@ -213,6 +214,7 @@ for phrase, value in {
     "dark mode": ("system", "dark"), "light mode": ("system", "light"), "take a screenshot|screenshot": ("system", "screenshot"),
     "play|pause|play music|pause the music": ("media", "playpause"), "next song|next track|skip": ("media", "next"),
     "previous song|previous track": ("media", "previous"), "maximize|maximise": ("window", "maximize"), "minimize|minimise": ("window", "minimize"),
+    "zoom in": ("shortcut", "zoom_in"), "zoom out": ("shortcut", "zoom_out"), "go back": ("shortcut", "back"), "go forward": ("shortcut", "forward"),
     "full screen": ("window", "fullscreen"), "left half": ("window", "left"), "right half": ("window", "right"),
 }.items():  # fmt: skip
     for p in phrase.split("|"):
@@ -225,6 +227,19 @@ def exact(text):
 
 YES = re.compile(r"^(?:yes|yeah|yep|yup|sure|confirm|confirmed|do it|go ahead|ok|okay|correct|please do)\b", re.I)
 NO = re.compile(r"^(?:no|nope|cancel|stop|don't|do not|never ?mind|abort)\b", re.I)
+DOUBT = re.compile(r"\b(?:no|not|don't|do not|never|wait|stop|cancel|hold on|later|unless|but)\b", re.I)
+
+
+def answer(text):
+    """True or False for a reply to a yes/no question, None when it is neither. Any doubt is not a yes."""
+    said = re.sub(r"^\W+", "", text or "")
+    if NO.match(said) or NO.match(clean(said)):
+        return False
+    if YES.match(said) or YES.match(clean(said)):
+        return None if DOUBT.search(said) else True
+    return None
+
+
 # How Whisper writes the wake word. Only used in hands-free mode.
 WAKE = re.compile(r"^\W*(?:(?:hey|ok|okay)\W+)?(?:computer|laya|leia|layla|leya)\b[\s,.!:]*", re.I)
 STOP = re.compile(r"^(?:stop|cancel|abort|never ?mind|halt|forget it)$", re.I)

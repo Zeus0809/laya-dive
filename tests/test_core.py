@@ -6,9 +6,10 @@ from unittest import mock
 
 sys.path[:0] = [str(Path(__file__).parent), str(Path(__file__).parent.parent / "core")]
 from fakes import FakeEngines, FakeHost  # noqa: E402
-from layadive import facts, hands, match, parse  # noqa: E402
+from layadive import facts, hands, match, parse, peer  # noqa: E402
 from layadive.agent import Agent  # noqa: E402
 from layadive.host import CALLS, Host, HostError  # noqa: E402
+from layadive.voice import Voice  # noqa: E402
 
 
 def agent(intents=None, **kw):
@@ -266,6 +267,52 @@ class Protocol(unittest.TestCase):
             self.assertNotIn(name, CALLS)
             with self.assertRaises(HostError):
                 Host(reader=[], writer=mock.Mock()).call(name)
+
+
+
+class Doubts(unittest.TestCase):
+    def test_only_a_clear_yes_is_a_yes(self):
+        for s in ("yes", "Yes, go ahead.", "Okay.", "sure", "please do", "um yes"):
+            self.assertIs(parse.answer(s), True, s)
+        for s in ("no", "No, stop.", "cancel", "nope"):
+            self.assertIs(parse.answer(s), False, s)
+        for s in ("do it later", "yes no wait", "yeah don't", "yesterday", "maybe", "", None, "yes but not that one"):
+            self.assertIsNone(parse.answer(s), s)
+
+    def test_repeats_and_held_keys(self):
+        self.assertEqual(parse.steps("hold shift and press right three times"), ["press shift right three times"])
+        self.assertEqual(hands.read("press shift right three times")[1], {"keys": ["shift", "right"], "times": 3})
+        self.assertEqual(parse.steps("quick look"), ["quick look"])
+        self.assertEqual(parse.steps("quick notes"), ["quick notes"])
+        self.assertIsNone(hands.read("drag the window to the left"))
+        self.assertEqual(hands.read("drag the slider to the right")[1], {"source": "the slider", "x": 200, "y": 0})
+        self.assertIsNone(hands.read("highlight this"))
+
+
+    def test_counts_and_power(self):
+        a = agent()
+        a.run("undo three times")
+        a.run("page down twice")
+        self.assertEqual([c for c in a.host.calls if c[0] in ("shortcut", "scroll")], [("shortcut", {"name": "undo", "times": 3}), ("scroll", {"direction": "down", "amount": 2})])
+        for s in ("restart my mac", "shut down the computer", "reboot"):
+            self.assertIn("Apple menu", a.run(s)[0][2])
+
+
+class Impostors(unittest.TestCase):
+    def test_a_connection_must_end_at_our_child(self):
+        s = mock.Mock()
+        s.getpeername.return_value, s.getsockname.return_value = ("127.0.0.1", 5000), ("127.0.0.1", 6000)
+        for held, expected in (([(5000, 6000)], True), ([(5000, 6001)], False), ([], False)):
+            with mock.patch.object(peer, "_libproc", object()), mock.patch.object(peer, "connections", return_value=held):
+                self.assertIs(peer.is_child(1, s, wait=0.01), expected)
+
+    def test_a_voice_the_host_refuses_to_save_is_not_used(self):
+        vault = mock.Mock()
+        vault.call.side_effect = HostError("no lesson")
+        v = Voice("none", vault)
+        with mock.patch.object(v, "embed", return_value=[1.0, 0.0]), self.assertRaises(HostError):
+            v.enroll([b""] * 4)
+        self.assertFalse(v.enrolled)
 
 
 if __name__ == "__main__":
