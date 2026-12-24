@@ -1,5 +1,6 @@
 import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -13,12 +14,16 @@ from layadive.phrases import Phrases, Unusable  # noqa: E402
 from layadive.voice import Voice  # noqa: E402
 
 
+TREE = ["/h/Desktop/TRAVEL", "/h/Documents/tax_return-2025", "/h/Documents/tax_return-2024", "/h/Desktop/TRAVEL/Norwaystuff", "/h/Desktop/TRAVEL/job-search_v2", "/h/Desktop/TRAVEL/Letters",
+        "/h/Documents/Old", "/h/Documents/Old/Letters", "/h/Documents/Old/chrome", "/h/Documents/Old/myCoolThing", "/h/Documents/Old/CV_final_FINAL"]  # fmt: skip
+
+
 def agent(intents=None, **kw):
     host = FakeHost(kw.pop("elements", ()), kw.pop("confirm", True))
     a = Agent(host, FakeEngines(intents, **kw), {"project_roots": [], "editor": "Visual Studio Code"}, None)
     with mock.patch.object(facts, "projects", return_value={"laya-dive": "/p/laya-dive", "garden-planner": "/p/garden-planner"}), mock.patch.object(
         facts, "folders", return_value={"downloads": "/h/Downloads", "documents": "/h/Documents"}
-    ):
+    ), mock.patch.object(facts, "tree", return_value=[(p.rsplit("/", 1)[1], p) for p in TREE]):
         a.refresh()
     return a
 
@@ -284,9 +289,9 @@ class Hands(unittest.TestCase):
             "right click": ("pointer", {"action": "right", "mods": []}), "double-click here": ("pointer", {"action": "double", "mods": []}),
             "right click on the report": ("pointer", {"action": "right", "mods": [], "target": "the report"}), "command click Learn more": ("pointer", {"action": "click", "mods": ["cmd"], "target": "Learn more"}),
             "hover over the menu": ("pointer", {"action": "hover", "mods": [], "target": "the menu"}), "press and hold Record": ("pointer", {"action": "hold", "target": "Record"}),
-            "move the mouse left 50 pixels": ("move", {"x": -50, "y": 0}), "move the mouse down a little": ("move", {"x": 0, "y": 25}),
+            "move the mouse left 50 pixels": ("move", {"x": -50, "y": 0, "unit": "pt"}), "move the mouse down a little": ("move", {"x": 0, "y": 0.25, "unit": "in"}),
             "move the mouse to the top right corner": ("move", {"place": "top_right"}), "move the cursor to the middle of the screen": ("move", {"place": "center"}),
-            "drag it down a lot": ("drag", {"x": 0, "y": 500}), "drag photo one to Albums": ("drag", {"source": "photo one", "target": "Albums"}),
+            "drag it down a lot": ("drag", {"x": 0, "y": 4.5, "unit": "in"}), "drag photo one to Albums": ("drag", {"source": "photo one", "target": "Albums"}),
             "grab it": ("pointer", {"action": "down"}), "let go": ("pointer", {"action": "up"}), "show numbers": ("overlay", {"show": "numbers"}), "mouse grid": ("overlay", {"show": "grid"}),
             "scroll right": ("scroll", {"direction": "right", "amount": 1}), "scroll down a little": ("scroll", {"direction": "down", "amount": 0.4}),
             "select the words see you": ("select_text", {"text": "see you", "place": "select"}), "put the cursor after hello": ("select_text", {"text": "hello", "place": "after"}),
@@ -336,6 +341,116 @@ class Hands(unittest.TestCase):
         a = agent({"type press command q": "type_text"})
         a.run("type press command q")
         self.assertEqual(a.host.acted, [("type_text", {"text": "press command q"})])
+
+
+class Folders(unittest.TestCase):
+    def opened(self, text, front=None, laya="open_folder"):
+        a = agent({text: laya})
+        if front:
+            real = a.host.call
+            a.host.call = lambda name, /, timeout=0, **k: {"name": "Finder", "id": "com.apple.finder", "title": front} if name == "frontmost" else real(name, timeout, **k)
+        a.run(text)
+        return [c[1].get("path") or c[1].get("id") for c in a.host.acted]
+
+    def test_names_as_they_are_said(self):
+        for said, want in {
+            "open the Norway stuff folder": "Desktop/TRAVEL/Norwaystuff", "Open Norway stuff": "Desktop/TRAVEL/Norwaystuff", "open norwaystuff folder": "Desktop/TRAVEL/Norwaystuff", "Open the Norway stuff-folder.": "Desktop/TRAVEL/Norwaystuff", 'Open the "Norway stuff" folder.': "Desktop/TRAVEL/Norwaystuff",
+            "open the tax return 2025 folder": "Documents/tax_return-2025", "open tax return twenty twenty four": "Documents/tax_return-2024",
+            "open the tax underscore return dash 2025 folder": "Documents/tax_return-2025", "show me the job search V2 folder": "Desktop/TRAVEL/job-search_v2",
+            "go to the job search v two folder": "Desktop/TRAVEL/job-search_v2", "open my cool thing folder": "Documents/Old/myCoolThing", "open the CV final final folder": "Documents/Old/CV_final_FINAL",
+            "open the folder travel": "Desktop/TRAVEL", "open the letter folder": "Desktop/TRAVEL/Letters", "open the letters folder in old": "Documents/Old/Letters", "open the letters folder": "Desktop/TRAVEL/Letters", "open my downloads folder": "Downloads",
+        }.items():  # fmt: skip
+            self.assertEqual(self.opened(said), ["/h/" + want], said)
+
+    def test_the_window_in_front_comes_first(self):
+        self.assertEqual(self.opened("open the letters folder", front="Old"), ["/h/Documents/Old/Letters"])
+
+    def test_apps_keep_their_names(self):
+        self.assertEqual(self.opened("open chrome", laya="open_app"), ["id.Google Chrome"])
+        self.assertEqual(self.opened("open the chrome folder"), ["/h/Documents/Old/chrome"])
+
+    def test_a_second_listen_with_the_names(self):
+        for better, want in (("Open the tax return 2024 folder.", ["/h/Documents/tax_return-2024"]), ("Open the zebra folder.", [])):
+            a, hints = agent(), []
+            a.refreshed = float("inf")
+            a.run("open the thanks retain folder", again=lambda hint, b=better: (hints.append(hint), b)[1])
+            self.assertEqual([c[1]["path"] for c in a.host.acted], want)
+            self.assertIn("tax return 2024", hints[0])
+
+    def test_the_nearest_sound(self):
+        self.assertEqual(self.opened("open the Norway-stiff folder"), ["/h/Desktop/TRAVEL/Norwaystuff"])
+
+    def test_not_a_name(self):
+        for said in ("open this folder", "open the selected folder", "open the second folder", "open the folder", "open the enclosing folder", "open the file in the letters folder", "open the folder options"):
+            self.assertIsNone(agent()._folder_said(said), said)
+        for said in ("open the folder called travel", "open the folder travel", "open the letters folder in old"):
+            self.assertEqual(agent()._folder_said(said).kind, "open_path", said)
+
+    def test_dictation_keeps_its_marks(self):
+        for said in ('type my "old" folder is full', "type the sub-folder is empty", 'type open the "old" folder'):
+            self.assertEqual(parse.steps(said), [said])
+
+    def test_accents(self):
+        self.assertGreater(match.folder_score("Müllabfuhr Verspätung", "mu\u0308llabfuhr_verspatung"), 0.97)
+
+    def test_no_such_folder(self):
+        with mock.patch.object(facts, "tree", return_value=[]), mock.patch.object(facts, "folders", return_value={}):
+            self.assertEqual(self.opened("open the banana pancakes folder"), [])
+
+    def test_the_tree(self):
+        with tempfile.TemporaryDirectory() as t:
+            for d in ("Desktop/TRAVEL/Norwaystuff", "Library/Secret", ".hidden/x", "Desktop/Thing.app/Contents", "Code/app/.git", "Code/app/src/deep", "Code/app/node_modules/left-pad"):
+                (Path(t) / d).mkdir(parents=True)
+            with mock.patch.object(facts, "HOME", Path(t)):
+                self.assertEqual({str(Path(p).relative_to(t)) for _, p in facts.tree()}, {"Desktop", "Desktop/TRAVEL", "Desktop/TRAVEL/Norwaystuff", "Code", "Code/app", "Code/app/src"})
+
+
+class Distances(unittest.TestCase):
+    def test_how_far(self):
+        for said, x, y in (
+            ("move mouse right 2 inches", 2, 0), ("Move cursor left three inches.", -3, 0), ("move the mouse 2.5 inches down", 0, 2.5), ("move the cursor up by half an inch", 0, -0.5),
+            ("move cursor right two and a half inches", 2.5, 0), ("move the mouse, right, 1 1/2 inches", 1.5, 0), ("move the mouse a quarter inch to the left", -0.25, 0), ("move mouse right to inches", 2, 0),
+            ("move mouse write 4 inches", 4, 0), ("Move mouse-write 1.5 inches.", 1.5, 0), ("Move mouse-right ten inches.", 10, 0), ("Move cursor left to quarter-inch.", -0.25, 0), ("move the cursor right 5", 5, 0), ("move right 3 inches", 3, 0), ("move mouse down an inch", 0, 1), ("move the mouse 1-inch up", 0, -1), ("move cursor right", 1, 0),
+            ("nudge the cursor a little to the left", -0.25, 0), ("move the mouse right 2 inches and up 1 inch", 2, -1), ("move the mouse 3 inches right and 2 inches down", 3, 2), ("move the mouse right 2\"", 2, 0),
+            ("move the pointer left 5 centimeters", -1.969, 0), ("move the mouse three quarters of an inch down", 0, 0.75), ("move the cursor one point five inches up", 0, -1.5), ("move the mouse right 2 inches twice", 4, 0),
+            ("shift the pointer over to the left by about 3 inches", -3, 0), ("move the mouse right a couple of inches", 2, 0), ("move the mouse down twelve inches", 0, 12), ("move mouse up 0.1 inches", 0, -0.1), ("Move the cursor down 3/4 of an inch.", 0, 0.75), ("move the cursor down three-quarters of an inch", 0, 0.75), ("Move cursor left and inch.", -1, 0),
+        ):  # fmt: skip
+            self.assertEqual(hands.read(said)[:2], ("move", {"x": x, "y": y, "unit": "in"}), said)
+        self.assertEqual(hands.read("drag it right 2 inches")[:2], ("drag", {"x": 2, "y": 0, "unit": "in"}))
+        self.assertEqual(hands.read("move the mouse left 120")[:2], ("move", {"x": -120, "y": 0, "unit": "pt"}))
+
+    def test_all_the_way(self):
+        for said, x, y in (
+            ("move mouse all the way to the right", 1, 0), ("Move the cursor all the way up.", 0, -1), ("move mouse all the way down", 0, 1), ("move the mouse left all the way", -1, 0), ("move cursor all the way over to the left", -1, 0),
+            ("move the mouse to the left edge of the screen", -1, 0), ("move the cursor to the top of the screen", 0, -1), ("move mouse to the bottom", 0, 1), ("move mouse to the far right", 1, 0), ("move mouse all the way to the write", 1, 0),
+            ("move the cursor as far right as possible", 1, 0), ("move mouse to the right side of the screen", 1, 0), ("move the mouse all the way up and all the way to the left", -1, -1), ("move the mouse to the very bottom of the screen", 0, 1),
+        ):  # fmt: skip
+            self.assertEqual(hands.read(said)[:2], ("move", {"x": x * 60, "y": y * 60, "unit": "in", "edge": True}), said)
+        for thing in ("cursor", "mouse"):
+            for side, x, y in (("left", -1, 0), ("right", 1, 0), ("upper", 0, -1), ("top", 0, -1), ("lower", 0, 1), ("bottom", 0, 1)):
+                for end in (" of the screen", ""):
+                    said = f"Move the {thing} to the {side} edge{end}."
+                    self.assertEqual(hands.read(said)[:2], ("move", {"x": x * 60, "y": y * 60, "unit": "in", "edge": True}), said)
+        self.assertEqual(hands.read("move the mouse to the upper left corner")[1], {"place": "top_left"})
+        self.assertEqual(hands.read("drag it all the way to the right")[1], {"x": 60, "y": 0, "unit": "in", "edge": True})
+        self.assertEqual(hands.read("move mouse all the way to the top right corner")[1], {"place": "top_right"})
+        self.assertEqual(hands.read("move mouse to the right")[1], {"x": 1, "y": 0, "unit": "in"})
+        self.assertEqual(hands.read("scroll all the way down"), None)
+
+    def test_other_things_that_move(self):
+        for said in ("move left", "move the window right 2 inches", "move right", "move the cursor to the left of the picture", "right", "drag the photo right"):
+            got = hands.read(said)
+            self.assertFalse(got and got[0] in ("move", "drag") and "unit" in got[1], said)
+
+    def test_half_heard_is_not_for_the_window(self):
+        self.assertEqual(agent({"Move cursor left-eight and choose": "window"}).run("Move cursor left-eight and choose.")[0][1], None)
+
+    def test_the_edge(self):
+        a = agent()
+        real = a.host.call
+        a.host.call = lambda name, /, timeout=0, **k: (real(name, timeout, **k), {"x": 1.2, "y": 0})[1] if name == "move" else real(name, timeout, **k)
+        a.run("move mouse right 5 inches")
+        self.assertFalse(a.host.statuses[-1][2]["ok"])
 
 
 class WrongVoice(unittest.TestCase):

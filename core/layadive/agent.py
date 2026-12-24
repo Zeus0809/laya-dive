@@ -13,6 +13,7 @@ import time
 from contextlib import closing
 from dataclasses import dataclass, field
 from itertools import chain
+from pathlib import Path
 
 from . import facts, hands, match, parse
 from .engines import EngineError
@@ -57,10 +58,11 @@ class Action:
 class Agent:
     def __init__(self, host, engines, config, voice=None):
         self.host, self.engines, self.config, self.voice = host, engines, config, voice
-        self.apps, self.projects, self.folders = [], {}, {}
+        self.apps, self.projects, self.folders, self.tree = [], {}, {}, []
         self.cancelled = threading.Event()
         self.doubt = False  # the last action went through, but nothing on screen shows it
         self.remark = None
+        self.again = None
         self.assist = True  # off only to measure what the writer model adds
         self.refreshed = 0.0
         self._ahead = None
@@ -73,6 +75,7 @@ class Agent:
         self.apps = self.host.call("list_apps", timeout=15)
         self.projects = facts.projects(self.config["project_roots"])
         self.folders = facts.folders()
+        self.tree = facts.tree()
         self.refreshed = time.monotonic()
 
     def hint(self):
@@ -106,8 +109,12 @@ class Agent:
             check.join()
         return text, not check or bool(verdict.get("ok"))
 
-    def run(self, text, started=None, still=lambda: True):
-        """Carries out everything in one utterance. Returns the results, for tests and logs."""
+    def run(self, text, started=None, still=lambda: True, again=None):
+        """Carries out everything in one utterance. Returns the results, for tests and logs.
+
+        `again(hint)` listens to the same words once more, told what to expect.
+        """
+        self.again = again
         started = started or time.monotonic()
         self.cancelled.clear()
         if not still():  # asked only now, or a stop that came just before the line above would be lost
@@ -218,8 +225,13 @@ class Agent:
             action = self._by_hand(step, *said)
             if action:
                 return action
+        elif hands.THE_MOUSE.match(step):
+            raise Refused("I didn't get how far to move the mouse. Say it like “move mouse right 2 inches”")  # never the window instead
         if BROWSER.match(step):
             return self._open(step, "open_app")
+        folder = self._folder_said(step)
+        if folder:
+            return folder
         named = self._plainly_named(step)
         if named:
             return named
@@ -288,10 +300,17 @@ class Agent:
         if url:
             return "open_website", url.removeprefix("https://"), url
         best = None
+        sure = 0.0
         for kind, names in (("open_app", [a["name"] for a in self.apps]), ("open_folder", list(self.folders)), ("open_website", list(facts.SITES)), ("open_project", list(self.projects))):
             name, s = self._pick(heard, names)
             if name and (best is None or s + (0.1 if kind == prefer else 0) > best[0]):
                 best = (s + (0.1 if kind == prefer else 0), kind, name)
+                sure = s
+        # Folders further down only count when nothing better known has the name: "open Chrome" is the app, whatever folders there are.
+        if sure < 0.85:
+            found = self._folder(heard, max(sure, 0.86))
+            if found:
+                return "open_path", *found
         if not best:
             raise Unclear(f"I can't find “{heard}”")
         return best[1], best[2], None
@@ -310,6 +329,8 @@ class Agent:
             if app:
                 return Action("open_app", f"Opened {app['name']}", {"id": app["id"]})
         kind, name, url = self._named(step, prefer)
+        if kind == "open_path":
+            return Action("open_path", f"Opened {name}", {"path": url})
         if kind == "open_app":
             app = next(a for a in self.apps if a["name"] == name)
             return Action("open_app", f"Opened {name}", {"id": app["id"]})
@@ -318,6 +339,71 @@ class Agent:
         if kind == "open_website":
             return Action("open_url", f"Opened {name}", {"url": url or "https://" + facts.SITES[name]})
         return Action("open_project", f"Opened {name}", {"path": self.projects[name], "app": self.config["editor"]})
+
+    A_FOLDER = re.compile(r"\b(?:folder|directory)\b", re.I)
+    # "Open this folder", "the second folder", "the file in the letters folder", "the folder options": not a folder's name.
+    NO_NAME = re.compile(r"^(?:(?:the |an? )?(?:this|that|it|folder|directory|new|other|same|selected|highlighted|current|parent|enclosing|containing|first|second|third|fourth|fifth|last|next|previous)(?: one)?|the|an?|.*\b(?:files?|documents?|pictures?|photos?|items?) (?:in|inside|from|of) .*)?$", re.I)
+    ENDS = re.compile(r"\b(?:folder|directory)(?:,? (?:called|named|in|inside|inside of|from|under|within) .+)?[ .!?]*$|\b(?:folder|directory) (?!options|settings|menu|view|icon|window|actions?)[^ ].*$", re.I)
+    INSIDE = re.compile(r"^(.+?)(?: (?:folder|directory))?,? (?:in|inside|inside of|from|under|within) (?:the |my )?(.+?)(?: (?:folder|directory))?$", re.I)
+
+    def _folder(self, heard, floor):
+        """The folder that was named, as (what to call it, path), or None.
+
+        Said joined or apart, with or without its underscores, it is the same name. Among equals the one in the Finder
+        window in front wins, then the one nearest the top.
+        """
+        known = [*((n, p) for n, p in self.folders.items()), *self.tree]
+        front = self.host.call("frontmost")
+        here = front["title"] if front["id"] == "com.apple.finder" else None
+
+        def best(words, among):
+            found = [(round(s + (0.02 if here and Path(p).parent.name == here else 0), 2), -i, n, p) for i, (n, p) in enumerate(among) if (s := match.folder_score(words, n)) >= floor]
+            return max(found, default=None)
+
+        whole, inside = best(heard, known), self.INSIDE.match(heard)
+        if inside and (not whole or whole[0] < 0.95):
+            above = {p for n, p in known if match.folder_score(inside.group(2), n) >= max(floor, 0.86)}
+            whole = best(inside.group(1), [(n, p) for n, p in known if any(str(q) in above for q in Path(p).parents)]) or whole
+        if not whole:
+            return None
+        path = Path(whole[3])
+        shown = whole[2] if whole[2] in self.folders else path.name
+        return shown if path.parent == facts.HOME or whole[2] in self.folders else f"{shown}, in {path.parent.name}", str(path)
+
+    def _folder_said(self, step):
+        """ "Open the Norway stuff folder": said to be a folder, so nothing else has to be considered."""
+        if not self.A_FOLDER.search(step) or not parse.OPEN.match(step):
+            return None
+        heard = parse.target_folder(step)
+        if self.NO_NAME.match(heard) or not self.ENDS.search(step):
+            return None
+        found = self._folder(heard, 0.8)
+        if not found and time.monotonic() - self.refreshed > 2:  # it may be new
+            self.tree, self.folders = facts.tree(), facts.folders()
+            found = self._folder(heard, 0.8)
+        if not found:
+            found = self._sounds_like(heard)
+        if not found:
+            raise Refused(f"I can't find a folder called “{heard}”")
+        return Action("open_path", f"Opened {found[0]}", {"path": found[1]})
+
+    def _sounds_like(self, heard):
+        """Whisper writes a German or made-up name as the nearest English, so the folder that sounds most like it is meant.
+
+        Between several it listens again, told their names: it often gets it then, but leans towards any name it is given.
+        """
+        near = match.nearest(heard, [*self.folders, *(n for n, _ in self.tree)])
+        if not near or near[0][0] < 0.55:
+            return None
+        if self.again and len(near) > 1:
+            text = self.again(" ".join(f"Open the {' '.join(match.words(n))} folder." for _, n in reversed(near)))
+            for said in parse.steps(text):
+                if self.A_FOLDER.search(said) and parse.OPEN.match(said):
+                    name, s = self._pick(parse.target_folder(said), [n for _, n in near], 0.9)
+                    if name:
+                        return self._folder(name, 0.95)
+        clear = near[0][0] >= 0.72 and (len(near) == 1 or near[0][0] - near[1][0] >= 0.04)
+        return self._folder(near[0][1], 0.95) if clear else None
 
     def _open_app(self, step):
         return self._open(step, "open_app")
@@ -598,6 +684,16 @@ class Agent:
                     return doubt("Nothing moved. It's already at the end, or this part doesn't scroll")
 
             return scrolled
+        if kind == "move" and "x" in a:
+
+            def moved(went):
+                if not isinstance(went, dict) or not a.get("unit") or a.get("edge"):
+                    return None
+                near = 0.05 if a["unit"] == "in" else 6
+                if any(abs(went[k] - a[k]) > near for k in "xy"):
+                    return doubt("The edge of the screen was in the way")
+
+            return moved
         if kind == "type_text":
             before = self._look()
             if not before or not before.get("app"):

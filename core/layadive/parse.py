@@ -32,10 +32,16 @@ MISHEARD = [
 ]
 
 
+# Whisper likes to mark a name it doesn't know: 'open the "Norway stuff" folder', "open the Norway stuff-folder".
+FOLDER_SAID = re.compile(r"\b(open\b[^.;,]*?[ \"“”–-])(folder|directory)\b", re.I)
+
+
 def clean(text):
     text = re.sub(r"\[[^\]]*\]|\([^)]*\)|♪", " ", text)  # Whisper's [BLANK_AUDIO], (music)
     text = re.sub(r"\s+", " ", text).strip()
     text = LEAD.sub("", text)
+    if not DICTATION.match(text):
+        text = FOLDER_SAID.sub(lambda m: re.sub(r"[\"“”]", "", m.group(1)).rstrip(" -–") + " " + m.group(2), text)
     for pattern, right in MISHEARD:
         text = pattern.sub(right, text)
     return TAIL.sub("", text).strip(" ,;")
@@ -117,6 +123,13 @@ def strip_nouns(text):
 
 def target_open(text):
     return strip_nouns(OPEN.sub("", text, count=1))
+
+
+def target_folder(text):
+    """Like target_open, but "applications" and "code" may be part of a folder's name."""
+    text = OPEN.sub("", text, count=1).strip(" .,!?")
+    text = re.sub(r"(?: (?:in finder|please|folder|directory))+$", "", text, flags=re.I)
+    return re.sub(r"^(?:the |my |our )?(?:(?:folder|directory)(?: (?:called|named))? )?", "", text, flags=re.I)
 
 
 def target_close(text):

@@ -11,12 +11,12 @@ into text. Nothing you say or have on screen is sent to any server.
 
 | | |
 |---|---|
-| Apps and folders | "open Safari", "quit Notes", "open my downloads folder" |
+| Apps and folders | "open Safari", "quit Notes", "open my downloads folder", "open the tax return 2025 folder" |
 | Web | "go to GitHub", "search for the weather in Berlin", "find an article about pancakes and open it", "go to Amazon and search for a USB-C cable", "play a video about sourdough on YouTube" |
 | Screen | "click Learn more", "scroll down a little", "type see you at six" |
 | Any key | "press command shift T", "option left three times", "press F5" |
 | Any click | "double click the report", "right click", "command click the first link", "press and hold Record" |
-| Mouse | "hover over Help", "drag the report to Archive", "move the mouse left 50", "grab it", "let go" |
+| Mouse | "hover over Help", "drag the report to Archive", "move mouse right 2.5 inches", "move the cursor 1 inch left and half an inch up", "move mouse all the way to the right", "grab it", "let go" |
 | Text | "select the word hello", "delete the last word", "go to the end of the line", "new line" |
 | Menus | "open the File menu", "choose Export from the File menu" |
 | Gestures | "mission control", "show the desktop", "next desktop", "switch app", "zoom in" |
@@ -28,6 +28,12 @@ into text. Nothing you say or have on screen is sent to any server.
 
 **When something has no name**, say "show numbers" and then the number, or "right click 12". For a spot that isn't a
 control at all, say "show grid", close in with numbers from 1 to 9, then "click", "right click" or "grab it".
+
+**Folder names** needn't be exact: say "tax return 2025" for `tax_return-2025`. If two folders share a name, the one inside the
+Finder window in front wins, then the one nearest the top. You can also say "the letters folder in old".
+
+**Distances** are real inches on the screen, or centimetres or pixels if you say so. A number alone means inches up to 20
+and pixels above that.
 
 The aim is that anything you can do with the keyboard and trackpad can be said, except what could harm the Mac:
 passwords, security settings, disks and macOS's own permission questions are off limits, and risky steps ask first.

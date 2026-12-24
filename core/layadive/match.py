@@ -1,12 +1,16 @@
 """Matches what was heard to the names of real things: apps, projects, folders, controls."""
 
 import re
+import unicodedata
 from difflib import SequenceMatcher
 
 FILLER = {"the", "my", "a", "an", "app", "application", "please", "for", "me", "now", "of", "to", "up", "this", "that"}
 
 
 def words(text):
+    text = re.sub(r"(?<=\w)['’](?=\w)", "", text)  # "master's" is "masters"
+    # "Müllabfuhr" with or without its dots, however the disk or Whisper spells them.
+    text = "".join(c for c in unicodedata.normalize("NFKD", text.replace("ß", "ss")) if not unicodedata.combining(c))
     text = re.sub(r"([a-z])([A-Z])", r"\1 \2", text)
     return re.findall(r"[^\W_]+", text.lower())
 
@@ -48,6 +52,46 @@ def score(heard, name):
     if len(ka) > 1 and ka == kb:
         best = max(best, 0.86)
     return min(best, 0.97)
+
+
+ONES = {w: str(i) for i, w in enumerate("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split())}
+TENS = {w: i for i, w in enumerate("twenty thirty forty fifty sixty seventy eighty ninety".split(), 2)}
+MARK = re.compile(r"\b(?:underscore|under score|hyphen|dash|dot|period|space|slash)\b", re.I)
+
+
+def digits(text):
+    """ "tax twenty twenty five" -> "tax 20 25"."""
+    out, tens = [], False
+    for w in words(text):
+        if tens and w in ONES and 0 < int(ONES[w]) < 10:
+            out[-1] = out[-1][0] + ONES[w]
+        else:
+            out.append(ONES.get(w) or (f"{TENS[w]}0" if w in TENS else w))
+        tens = w in TENS
+    return " ".join(out)
+
+
+def folder_score(heard, name):
+    """Like `score`, for names people make up: "tax return twenty twenty five" is tax_return-2025, said with or without its marks."""
+    ways = {heard, MARK.sub(" ", heard)}
+    best = max(score(h, name) for h in ways if words(h)) if any(words(h) for h in ways) else 0.0
+    if best < 0.97 and re.search(r"\d|" + "|".join([*ONES, *TENS]), f"{heard} {name}", re.I):
+        plain = digits(name)
+        best = max([best, *(score(digits(h), plain) for h in ways)])
+    if best < 0.95 and any(len(squash(h)) > 3 and squash(h).rstrip("s") == squash(name).rstrip("s") for h in ways):
+        best = 0.95  # "test" for "tests"
+    return best
+
+
+def like(heard, name):
+    """0 to 1, by letters and by sound. Looser than `score`: enough to listen again for, not to act on."""
+    return (SequenceMatcher(None, squash(heard), squash(name)).ratio() + SequenceMatcher(None, sound(heard), sound(name)).ratio()) / 2
+
+
+def nearest(heard, names, limit=12, floor=0.5, within=0.12):
+    """The names that sound most like what was heard as (likeness, name), leaving out any far behind the first."""
+    found = sorted(((like(heard, n), n) for n in dict.fromkeys(names)), reverse=True)[:limit]
+    return [(s, n) for s, n in found if s >= max(floor, found[0][0] - within)]
 
 
 def rank(heard, names, limit=8, floor=0.0):

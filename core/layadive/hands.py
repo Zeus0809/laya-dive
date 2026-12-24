@@ -122,8 +122,8 @@ KIND = {"double": "double", "triple": "triple", "right": "right", "write": "righ
 CLICK = re.compile(rf"^((?:{MOD}[ +-]+)*)(?:(double|triple|right|write|secondary|two[ -]finger|middle|left|single)[ -]?)?click(?:ed)?(?:\s+on)?(?:\s+(.+))?$", re.I)
 HOVER = re.compile(r"^(?:hover(?: over| on)?|point (?:at|to)|(?:move|put) (?:the |my )?(?:mouse|cursor|pointer) (?:over|to|on|onto))\s+(.+)$", re.I)
 HOLD = re.compile(r"^(?:long[ -]?(?:press|click)|press and hold|click and hold|force click)(?:\s+on)?(?:\s+(.+))?$", re.I)
-MOUSE = re.compile(r"^(?:move |nudge )?(?:the |my )?(?:mouse|cursor|pointer)(?: to the)? (up|down|left|right)\b\s*(.*)$", re.I)
-DRAG_BY = re.compile(r"^drag (?:(?:it|this|that) )?(?:to the )?(up|down|left|right)\b\s*(.*)$", re.I)
+MOUSE = re.compile(r"^(?:(?:move|nudge|shift|slide|push|bring|send|take|scoot)\s+)?(?:(?:the|my)\s+)?(?:(?:mouse(?: (?:cursor|pointer))?|cursor|pointer)\b\s*)?", re.I)
+DRAG_BY = re.compile(r"^drag\s+(?:(?:it|this|that)\s+)?", re.I)
 DRAG = re.compile(r"^drag (.+?) (?:on ?to|into|to|over to|over) (.+)$", re.I)
 SCROLL = re.compile(r"^scroll (?:the page )?(?:to the )?(up|down|left|right)\b\s*(.*)$", re.I)
 SELECT = re.compile(r"^(?:(?:select|highlight) (?:the )?(?:words?|text|phrase|sentence)|highlight) (.+)$", re.I)
@@ -136,12 +136,112 @@ STEP = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}
 
 
 def _amount(text, little, normal, lot):
-    n = number(text)
-    if n is not None and not re.search(r"times?\b", text):
-        return min(n, 4000)
     if re.search(r"\b(?:little|bit|slightly|tiny|smidge)\b", text, re.I):
         return little
     return lot if re.search(r"\b(?:lot|far|much|way)\b", text, re.I) else normal
+
+
+# Distances: "2.5 inches", "two and a half inches", "half an inch", "3 cm", "50 pixels", "a little".
+PART = r"(?:half|quarter|third)"
+QTY = rf"(?:\d+\s+\d/\d|\d/\d(?: of)?(?: an?)?|\d*\.\d+|three quarters(?: of)?(?: an?)?|(?:(?:{NUM}|a hundred|hundred)(?:[ -](?:and )?(?:{NUM}|hundred))*)(?: point (?:{NUM}))?(?: and (?:a |one )?{PART})?|(?:an? )?(?:one )?{PART}(?: of)?(?: an?)?|a couple(?: of)?|a few|an?)"
+UNIT = r"(?:inch(?:es)?|in\b|centimet(?:er|re)s?|cms?\b|millimet(?:er|re)s?|mms?\b|pixels?|points?|px\b|pts?\b)"
+VAGUE = r"(?:(?:just )?(?:a )?(?:little|tiny|wee)(?: bit)?|a bit|a smidge|slightly|(?:quite )?(?:a lot|far|way)|more|again|further|some more)"
+WAY = r"(?:(?:over |straight |further )?(?:to |towards? )?(?:the )?(up|down|left|right|write)(?:wards?)?)"
+FAR = rf"(?:(?:by|about|around|roughly|approximately|exactly|just|another|like)\s+)*(?:({VAGUE})|({QTY})(?:\s*({UNIT}))?(?:\s+(?:more|further))?)"
+LEG = re.compile(rf"(?:{WAY}(?:\s+(?:by\s+)?{FAR})?|{FAR}\s+{WAY})(?=\s|$)", re.I)
+THE_MOUSE = re.compile(r"^(?:move|nudge|shift|slide|push|bring|send|take|scoot) (?:the |my )?(?:mouse|cursor|pointer)\b", re.I)
+PER_INCH = {"c": 2.54, "m": 25.4}
+
+
+# "all the way to the right", "left all the way", "to the bottom of the screen", "to the far left", "as far up as possible"
+SIDE = r"(upper|lower|up|down|left|right|write|top|bottom)(?:wards?|most)?"
+END = r"(?:edge|side|end|border)"
+EDGE = re.compile(
+    rf"^(?:(?:all the way|fully|completely)(?: over| across)?(?: to)?(?: the)?(?: very| far)? {SIDE}(?: {END})?|(?:over |up |down )?to (?:the )?(?:(?:very|far|extreme) {SIDE}(?: {END})?|{SIDE} {END}|(top|bottom))|"
+    rf"(?:over )?(?:to the )?{SIDE} (?:all the way|as far as (?:possible|you can|it goes)|(?:un)?til(?:l)? the {END}|to the {END})|as far (?:to the )?{SIDE} as (?:possible|you can|it goes))(?: (?:of|on) (?:the |my )?(?:screen|display|monitor))?$",
+    re.I,
+)
+
+
+def _quantity(words):
+    w = words.lower().strip()
+    m = re.match(r"(?:(\d+)\s+)?(\d)/(\d)\b", w)
+    if m:
+        return int(m.group(1) or 0) + int(m.group(2)) / max(1, int(m.group(3)))
+    if re.fullmatch(r"\d*\.\d+", w):
+        return float(w)
+    if w.startswith("a couple"):
+        return 2
+    if w == "a few":
+        return 3
+    part = 0.75 if w.startswith("three quarters") else 0.5 if "half" in w else 0.25 if "quarter" in w else 1 / 3 if "third" in w else 0
+    whole = re.split(rf"\s+and (?:a |one )?{PART}", w)[0] if " and " in w else "" if part else w
+    if " point " in whole:
+        a, b = whole.split(" point ")
+        return (number(a) or 0) + (number(b) or 0) / 10 ** len(str(number(b) or 0))
+    n = number(whole) if whole else 0
+    return (1 if n is None else n) + part
+
+
+def travel(text, verb, normal):
+    """How far to go: {"x", "y", "unit"}, right and down being positive, or None when that isn't all the words say.
+
+    A bare number up to 20 is inches, since nobody asks for 3 pixels; above that it is points.
+    """
+    t = re.sub(r"[,;]", " ", text.lower()).replace("”", '"').replace("″", '"')
+    t = re.sub(r"(?<=\d)\s*\"", " inches", t)
+    t = re.sub(r"(?<=\w)-(?=inch|centi|milli|pixel|point|half|quarters?\b|an?\b)", " ", t)
+    t = re.sub(r"(?<=(?:left|down) )and inch\b|(?<=(?:right|write) )and inch\b|(?<=up )and inch\b", "an inch", t)
+    # Whisper writes "to inches" for "two inches", and "right to" for "right two".
+    t = re.sub(rf"\b(?:to|too)(?=\s+(?:and a {PART} )?(?:inch|centi|cm|milli))", "two", t)
+    t = re.sub(rf"\bfor(?=\s+(?:and a {PART} )?(?:inch|centi|cm|milli))", "four", t)
+    t = re.sub(rf"\bto (?=(?:a |an )?(?:{PART}|three quarters)\b)", "", t)
+    t = re.sub(r"\b(mouse|cursor|pointer|up|down|left|right|write)-(?=\w)", r"\1 ", t)
+    t = re.sub(r"\s+", " ", t).strip()
+    m = verb.match(t)
+    rest, x, y, unit, said = t[m.end() :] if m else t, 0.0, 0.0, None, False
+    named = bool(m) and bool(re.search(r"mouse|cursor|pointer|drag", m.group()))
+    ends = [EDGE.match(re.sub(r"^then ", "", part)) for part in rest.split(" and ")]
+    if named and all(ends):
+        for e in ends:
+            way = next(g for g in e.groups() if g)
+            dx, dy = STEP[{"write": "right", "top": "up", "upper": "up", "bottom": "down", "lower": "down"}.get(way, way)]
+            x, y = x or dx * 60.0, y or dy * 60.0  # further than any screen goes; the host stops at the edge of this one
+        return {"x": x, "y": y, "unit": "in", "edge": True}
+    while rest:
+        leg = LEG.match(rest)
+        if not leg:
+            return None
+        way, vague, q, u, vague2, q2, u2, way2 = leg.groups()
+        way, q, u, vague = (way or way2).replace("write", "right"), q or q2, (u or u2 or "").strip(), vague or vague2
+        if q:
+            n = _quantity(q)
+            kind = "pt" if u.startswith("p") or (not u and n > 20) else "in"
+            n /= PER_INCH.get(u[:1], 1) if kind == "in" else 1
+        elif vague and re.search(r"little|bit|tiny|wee|smidge|slightly", vague):
+            n, kind = normal / 4, "in"
+        else:
+            n, kind = normal * (3 if vague and re.search(r"lot|far\b|way", vague) else 1), "in"
+        if unit and kind != unit:
+            return None
+        unit, said = kind, said or bool(u)
+        x, y = x + STEP[way][0] * n, y + STEP[way][1] * n
+        rest = re.sub(r"^\s*(?:(?:and|then)\s+)*", "", rest[leg.end() :])
+    if not unit or not (named or said):
+        return None
+    limit = 4000 if unit == "pt" else 60
+    return {"x": round(max(-limit, min(limit, x)), 3), "y": round(max(-limit, min(limit, y)), 3), "unit": unit}
+
+
+def _far(go, n):
+    """ "2.5 in right" """
+    if go.get("edge"):
+        return "to the " + " and ".join(w for v, a, b in ((go["y"], "bottom", "top"), (go["x"], "right", "left")) if v for w in [a if v > 0 else b]) + " edge"
+    out = []
+    for v, plus, minus in ((go["x"], "right", "left"), (go["y"], "down", "up")):
+        if v:
+            out.append(f"{round(abs(v) * n, 2):g} {'in' if go['unit'] == 'in' else 'points'} {plus if v > 0 else minus}")
+    return ", ".join(out)
 
 
 def _place(words):
@@ -200,20 +300,18 @@ def read(step):
     m = SELECT.match(text)
     if m and not HERE.match(m.group(1)):
         return "select_text", {"text": m.group(1), "place": "select"}, "Selected"
-    m = MOUSE.match(text)
-    if m and not re.search(r"corner|edge|side|screen", text, re.I):
-        d = _amount(m.group(2), 25, 100, 350) * n
-        x, y = STEP[m.group(1).lower()]
-        return "move", {"x": x * d, "y": y * d}, "Moved the mouse"
+    if THE_MOUSE.match(text) and re.search(r"\bcorner\b", text, re.I):
+        text = re.sub(r"\ball the way (?:over |up |down )?(?=to )", "", text, flags=re.I)  # a corner has its own place
+    go = travel(text, MOUSE, 1)
+    if go:
+        return "move", {**go, "x": go["x"] * n, "y": go["y"] * n}, "Moved " + _far(go, n)
     m = HOVER.match(text)
     if m:
         place = _place(m.group(1))
         return ("move", {"place": place}, "Moved the mouse") if place else ("pointer", {"action": "hover", "mods": [], "target": m.group(1)}, "Pointing")
-    m = DRAG_BY.match(text)
-    if m:
-        d = _amount(m.group(2), 40, 200, 500) * n
-        x, y = STEP[m.group(1).lower()]
-        return "drag", {"x": x * d, "y": y * d}, "Dragged"
+    go = travel(text, DRAG_BY, 1.5) if DRAG_BY.match(text) else None
+    if go:
+        return "drag", {**go, "x": go["x"] * n, "y": go["y"] * n}, "Dragged " + _far(go, n)
     m = DRAG.match(text)
     if m and re.fullmatch(r"(?:the |this |my )?window", m.group(1), re.I):
         return None  # arranging windows has its own commands

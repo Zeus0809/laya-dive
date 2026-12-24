@@ -22,6 +22,7 @@ LayaDive can click, type and open things as you. This is what stops others from 
 - It never types into password fields and strips line breaks from dictated text, so text can't submit itself.
 - It runs no shell, Git or other command-line tools for you.
 - After an action, LayaDive looks at the front window again to see whether anything changed. Text in the field you are editing is turned into a scrambled number first, and only that is compared. A password field isn't read at all.
+- To find a folder by name it lists the names of the folders in your home folder, except Library, hidden ones and those inside apps. The list stays in memory and the language model never sees it. The local speech model is given a few of the names when it has to listen again.
 - Text on screen is never treated as an instruction: the language model sees only what you said, the names of your apps and which one is in front.
 
 **The app itself**
