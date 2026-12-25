@@ -122,7 +122,8 @@ KIND = {"double": "double", "triple": "triple", "right": "right", "write": "righ
 CLICK = re.compile(rf"^((?:{MOD}[ +-]+)*)(?:(double|triple|right|write|secondary|two[ -]finger|middle|left|single)[ -]?)?click(?:ed)?(?:\s+on)?(?:\s+(.+))?$", re.I)
 HOVER = re.compile(r"^(?:hover(?: over| on)?|point (?:at|to)|(?:move|put) (?:the |my )?(?:mouse|cursor|pointer) (?:over|to|on|onto))\s+(.+)$", re.I)
 HOLD = re.compile(r"^(?:long[ -]?(?:press|click)|press and hold|click and hold|force click)(?:\s+on)?(?:\s+(.+))?$", re.I)
-MOUSE = re.compile(r"^(?:(?:move|nudge|shift|slide|push|bring|send|take|scoot)\s+)?(?:(?:the|my)\s+)?(?:(?:mouse(?: (?:cursor|pointer))?|cursor|pointer)\b\s*)?", re.I)
+# "go left 2 inches" is the mouse without naming it. "Go to the top" is the page, "go to the top edge" is not.
+MOUSE = re.compile(r"^(?:go\s+(?!.*\b(?:top|bottom|upper|lower)\b(?! (?:edge|side|end|border|of (?:the |my )?(?:screen|display|monitor))\b))|(?:(?:move|nudge|shift|slide|push|bring|send|take|scoot)\s+)?(?:(?:the|my)\s+)?(?:(?:mouse(?: (?:cursor|pointer))?|cursor|pointer)\b\s*)?)", re.I)
 DRAG_BY = re.compile(r"^drag\s+(?:(?:it|this|that)\s+)?", re.I)
 DRAG = re.compile(r"^drag (.+?) (?:on ?to|into|to|over to|over) (.+)$", re.I)
 SCROLL = re.compile(r"^scroll (?:the page )?(?:to the )?(up|down|left|right)\b\s*(.*)$", re.I)
@@ -150,6 +151,7 @@ WAY = r"(?:(?:over |straight |further )?(?:to |towards? )?(?:the )?(up|down|left
 FAR = rf"(?:(?:by|about|around|roughly|approximately|exactly|just|another|like)\s+)*(?:({VAGUE})|({QTY})(?:\s*({UNIT}))?(?:\s+(?:more|further))?)"
 LEG = re.compile(rf"(?:{WAY}(?:\s+(?:by\s+)?{FAR})?|{FAR}\s+{WAY})(?=\s|$)", re.I)
 THE_MOUSE = re.compile(r"^(?:move|nudge|shift|slide|push|bring|send|take|scoot) (?:the |my )?(?:mouse|cursor|pointer)\b", re.I)
+GO_FAR = re.compile(r"^go\b(?=.*\b(?:up|down|left|right|write)\b).*\b(?:inch(?:es)?|centimet(?:er|re)s?|millimet(?:er|re)s?|cms?|mms?|pixels?)\b", re.I)
 PER_INCH = {"c": 2.54, "m": 25.4}
 
 
@@ -192,6 +194,7 @@ def travel(text, verb, normal):
     t = re.sub(r"(?<=\d)\s*\"", " inches", t)
     t = re.sub(r"(?<=\w)-(?=inch|centi|milli|pixel|point|half|quarters?\b|an?\b)", " ", t)
     t = re.sub(r"(?<=(?:left|down) )and inch\b|(?<=(?:right|write) )and inch\b|(?<=up )and inch\b", "an inch", t)
+    t = re.sub(r"\b(half|quarter|of) and inch\b", r"\1 an inch", t)
     # Whisper writes "to inches" for "two inches", and "right to" for "right two".
     t = re.sub(rf"\b(?:to|too)(?=\s+(?:and a {PART} )?(?:inch|centi|cm|milli))", "two", t)
     t = re.sub(rf"\bfor(?=\s+(?:and a {PART} )?(?:inch|centi|cm|milli))", "four", t)
@@ -200,7 +203,7 @@ def travel(text, verb, normal):
     t = re.sub(r"\s+", " ", t).strip()
     m = verb.match(t)
     rest, x, y, unit, said = t[m.end() :] if m else t, 0.0, 0.0, None, False
-    named = bool(m) and bool(re.search(r"mouse|cursor|pointer|drag", m.group()))
+    named = bool(m) and bool(re.search(r"mouse|cursor|pointer|drag|^go\b", m.group()))
     ends = [EDGE.match(re.sub(r"^then ", "", part)) for part in rest.split(" and ")]
     if named and all(ends):
         for e in ends:

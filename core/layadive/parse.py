@@ -317,13 +317,19 @@ for phrase, value in {
         EXACT[p] = value
 
 
+# "go to the top", "go all the way down to the bottom of the page": the page, unless an edge or the screen is named.
+GO_END = re.compile(r"go (?:back )?(?:all the way )?(?:back )?(?:up |down )?(?:all the way )?to the (?:very )?(top|bottom)(?: of (?:the|this) page)?")
+
+
 def exact(text):
-    return EXACT.get(re.sub(r"[^\w' ]", "", text.lower()).strip())
+    text = re.sub(r"[^\w' ]", "", text.lower()).strip()
+    end = GO_END.fullmatch(text)
+    return ("scroll", end.group(1)) if end else EXACT.get(text)
 
 
 # The start of a command whose other half comes after a pause: "type in...", "search for...", "focus."
 HALF = re.compile(
-    r"^(?:type(?: in| out)?|write(?: down)?|search(?: for)?|google|look up|open(?: up)?|launch|close|quit|go to|switch to|focus(?: on)?|clear|select|highlight|drag|"
+    r"^(?:type(?: in| out)?|write(?: down)?|search(?: for)?|google|look up|open(?: up)?|launch|close|quit|go(?: all the way)?(?: to)?|switch to|focus(?: on)?|clear|select|highlight|drag|"
     r"hover(?: over)?|(?:right |double )?click on|scroll|move|play)(?: (?:the|a|an|my))?\W*$", re.I
 )
 
