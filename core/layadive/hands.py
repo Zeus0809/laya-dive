@@ -122,8 +122,8 @@ KIND = {"double": "double", "triple": "triple", "right": "right", "write": "righ
 CLICK = re.compile(rf"^((?:{MOD}[ +-]+)*)(?:(double|triple|right|write|secondary|two[ -]finger|middle|left|single)[ -]?)?click(?:ed)?(?:\s+on)?(?:\s+(.+))?$", re.I)
 HOVER = re.compile(r"^(?:hover(?: over| on)?|point (?:at|to)|(?:move|put) (?:the |my )?(?:mouse|cursor|pointer) (?:over|to|on|onto))\s+(.+)$", re.I)
 HOLD = re.compile(r"^(?:long[ -]?(?:press|click)|press and hold|click and hold|force click)(?:\s+on)?(?:\s+(.+))?$", re.I)
-# "go left 2 inches" is the mouse without naming it. The top and bottom are left out: those are the page's.
-MOUSE = re.compile(r"^(?:go\s+(?!.*\b(?:top|bottom|upper|lower)\b)|(?:(?:move|nudge|shift|slide|push|bring|send|take|scoot)\s+)?(?:(?:the|my)\s+)?(?:(?:mouse(?: (?:cursor|pointer))?|cursor|pointer)\b\s*)?)", re.I)
+# "go left 2 inches" is the mouse without naming it. "Go to the top" is the page, "go to the top edge" is not.
+MOUSE = re.compile(r"^(?:go\s+(?!.*\b(?:top|bottom|upper|lower)\b(?! (?:edge|side|end|border|of (?:the |my )?(?:screen|display|monitor))\b))|(?:(?:move|nudge|shift|slide|push|bring|send|take|scoot)\s+)?(?:(?:the|my)\s+)?(?:(?:mouse(?: (?:cursor|pointer))?|cursor|pointer)\b\s*)?)", re.I)
 DRAG_BY = re.compile(r"^drag\s+(?:(?:it|this|that)\s+)?", re.I)
 DRAG = re.compile(r"^drag (.+?) (?:on ?to|into|to|over to|over) (.+)$", re.I)
 SCROLL = re.compile(r"^scroll (?:the page )?(?:to the )?(up|down|left|right)\b\s*(.*)$", re.I)
@@ -151,6 +151,7 @@ WAY = r"(?:(?:over |straight |further )?(?:to |towards? )?(?:the )?(up|down|left
 FAR = rf"(?:(?:by|about|around|roughly|approximately|exactly|just|another|like)\s+)*(?:({VAGUE})|({QTY})(?:\s*({UNIT}))?(?:\s+(?:more|further))?)"
 LEG = re.compile(rf"(?:{WAY}(?:\s+(?:by\s+)?{FAR})?|{FAR}\s+{WAY})(?=\s|$)", re.I)
 THE_MOUSE = re.compile(r"^(?:move|nudge|shift|slide|push|bring|send|take|scoot) (?:the |my )?(?:mouse|cursor|pointer)\b", re.I)
+GO_FAR = re.compile(r"^go\b(?=.*\b(?:up|down|left|right|write)\b).*\b(?:inch(?:es)?|centimet(?:er|re)s?|millimet(?:er|re)s?|cms?|mms?|pixels?)\b", re.I)
 PER_INCH = {"c": 2.54, "m": 25.4}
 
 

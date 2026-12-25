@@ -36,7 +36,7 @@ Finder window in front wins, then the one nearest the top. You can also say "the
 and pixels above that.
 
 **"Go" moves the mouse, "scroll" moves the page.** "Go down" is one inch down, and "go all the way down" is the edge of the
-screen. "Move mouse down" works too. "Go to the top" and "go to the bottom" still mean the page.
+screen. "Move mouse down" works too. "Go to the top" and "go to the bottom" scroll the page.
 
 The aim is that anything you can do with the keyboard and trackpad can be said, except what could harm the Mac:
 passwords, security settings, disks and macOS's own permission questions are off limits, and risky steps ask first.

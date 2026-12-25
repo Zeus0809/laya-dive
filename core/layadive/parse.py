@@ -298,8 +298,8 @@ def lookup(table, text):
 # Said exactly like this there is nothing to decide, so these skip the model.
 EXACT = {}
 for phrase, value in {
-    "scroll down|page down": ("scroll", "down"), "scroll up|page up": ("scroll", "up"), "scroll to the top|go to the top|go to the top of the page|go all the way to the top|go up to the top|go back to the top": ("scroll", "top"),
-    "scroll to the bottom|go to the bottom|go to the bottom of the page|go all the way to the bottom|go down to the bottom|go back to the bottom": ("scroll", "bottom"), "copy|copy that|copy this": ("shortcut", "copy"), "paste|paste that|paste it": ("shortcut", "paste"),
+    "scroll down|page down": ("scroll", "down"), "scroll up|page up": ("scroll", "up"), "scroll to the top": ("scroll", "top"),
+    "scroll to the bottom": ("scroll", "bottom"), "copy|copy that|copy this": ("shortcut", "copy"), "paste|paste that|paste it": ("shortcut", "paste"),
     "undo|undo that": ("shortcut", "undo"), "redo|redo that": ("shortcut", "redo"), "save|save it|save this": ("shortcut", "save"),
     "new window|open a new window|open new window": ("shortcut", "new_window"),
     "select all|highlight all|select everything|highlight everything": ("shortcut", "select_all"), "new tab|open a new tab|open new tab|open a tab|open another tab": ("shortcut", "new_tab"),
@@ -317,13 +317,19 @@ for phrase, value in {
         EXACT[p] = value
 
 
+# "go to the top", "go all the way down to the bottom of the page": the page, unless an edge or the screen is named.
+GO_END = re.compile(r"go (?:back )?(?:all the way )?(?:back )?(?:up |down )?(?:all the way )?to the (?:very )?(top|bottom)(?: of (?:the|this) page)?")
+
+
 def exact(text):
-    return EXACT.get(re.sub(r"[^\w' ]", "", text.lower()).strip())
+    text = re.sub(r"[^\w' ]", "", text.lower()).strip()
+    end = GO_END.fullmatch(text)
+    return ("scroll", end.group(1)) if end else EXACT.get(text)
 
 
 # The start of a command whose other half comes after a pause: "type in...", "search for...", "focus."
 HALF = re.compile(
-    r"^(?:type(?: in| out)?|write(?: down)?|search(?: for)?|google|look up|open(?: up)?|launch|close|quit|go to|switch to|focus(?: on)?|clear|select|highlight|drag|"
+    r"^(?:type(?: in| out)?|write(?: down)?|search(?: for)?|google|look up|open(?: up)?|launch|close|quit|go(?: all the way)?(?: to)?|switch to|focus(?: on)?|clear|select|highlight|drag|"
     r"hover(?: over)?|(?:right |double )?click on|scroll|move|play)(?: (?:the|a|an|my))?\W*$", re.I
 )
 

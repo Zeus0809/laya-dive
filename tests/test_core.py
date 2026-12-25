@@ -445,7 +445,7 @@ class Distances(unittest.TestCase):
             self.assertEqual(hands.read(said)[:2], ("move", {"x": x, "y": y, "unit": "in"}), said)
         for said, x, y in (
             ("go all the way up", 0, -1), ("Go all the way down.", 0, 1), ("go all the way left", -1, 0), ("go all the way right", 1, 0), ("go all the way to the right", 1, 0),
-            ("go left all the way", -1, 0), ("go all the way up and all the way to the left", -1, -1),
+            ("go left all the way", -1, 0), ("go to the left edge", -1, 0), ("go to the top edge of the screen", 0, -1), ("go to the bottom of the screen", 0, 1), ("go to the lower edge", 0, 1), ("go all the way up and all the way to the left", -1, -1),
         ):  # fmt: skip
             self.assertEqual(hands.read(said)[:2], ("move", {"x": x * 60, "y": y * 60, "unit": "in", "edge": True}), said)
         # Said to the end, without asking the model.
@@ -453,10 +453,10 @@ class Distances(unittest.TestCase):
 
     def test_go_somewhere_else(self):
         # Without the model, which once clicked something instead.
-        for said, way in (("Go to the top.", "top"), ("go to the bottom", "bottom"), ("go down to the bottom", "bottom"), ("go up to the top", "top"), ("go to the bottom of the page", "bottom"), ("go all the way to the top", "top")):
+        for said, way in (("Go to the top.", "top"), ("go to the bottom", "bottom"), ("go down to the bottom", "bottom"), ("go up to the top", "top"), ("go to the bottom of the page", "bottom"), ("go all the way to the top", "top"), ("go all the way down to the bottom", "bottom"), ("go up all the way to the top", "top"), ("go to the very top", "top")):
             self.assertEqual(parse.exact(said), ("scroll", way), said)
             self.assertEqual(agent().run(said)[0][1].kind, "scroll", said)
-        for said in ("go to the top", "go to the bottom", "go down to the bottom", "go all the way to the bottom of the page", "go down the page", "go down 3 lines", "go left five words", "go up to the title", "go to the right side of the picture"):
+        for said in ("go to the top", "go to the bottom", "go down to the bottom", "go all the way to the bottom of the page", "go to the top of the page", "go down the page", "go down 3 lines", "go left five words", "go up to the title", "go to the right side of the picture"):
             self.assertIsNone(hands.read(said), said)
         for said, name in (("go up a folder", "folder_up"), ("go left one word", "word_left"), ("go one tab to the right", "next_tab"), ("go to the end of the line", "line_end")):
             self.assertEqual(hands.read(said)[1]["name"], name, said)
@@ -468,6 +468,15 @@ class Distances(unittest.TestCase):
 
     def test_half_heard_is_not_for_the_window(self):
         self.assertEqual(agent({"Move cursor left-eight and choose": "window"}).run("Move cursor left-eight and choose.")[0][1], None)
+        self.assertEqual(agent({"Go left 1 inch and are 2 inches": "window"}).run("Go left 1 inch and are 2 inches.")[0][1], None)
+
+    def test_a_pause_after_go(self):
+        for first, then, whole in (("Go...", "up", "Go up"), ("Go all the way...", "left.", "Go all the way left.")):
+            self.assertTrue(parse.HALF.match(parse.clean(first)), first)
+            self.assertEqual(parse.joined(first, then), whole)
+            self.assertEqual(hands.read(whole)[0], "move", whole)
+        for said in ("go up", "go back", "go all the way down"):
+            self.assertFalse(parse.HALF.match(said), said)
 
     def test_the_edge(self):
         a = agent()
