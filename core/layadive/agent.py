@@ -226,7 +226,7 @@ class Agent:
             if action:
                 return action
         elif hands.THE_MOUSE.match(step):
-            raise Refused("I didn't get how far to move the mouse. Say it like “move mouse right 2 inches”")  # never the window instead
+            raise Refused("I didn't get how far to move the mouse. Say it like “go right 2 inches”")  # never the window instead
         if BROWSER.match(step):
             return self._open(step, "open_app")
         folder = self._folder_said(step)

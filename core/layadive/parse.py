@@ -298,8 +298,8 @@ def lookup(table, text):
 # Said exactly like this there is nothing to decide, so these skip the model.
 EXACT = {}
 for phrase, value in {
-    "scroll down|page down": ("scroll", "down"), "scroll up|page up": ("scroll", "up"), "scroll to the top": ("scroll", "top"),
-    "scroll to the bottom": ("scroll", "bottom"), "copy|copy that|copy this": ("shortcut", "copy"), "paste|paste that|paste it": ("shortcut", "paste"),
+    "scroll down|page down": ("scroll", "down"), "scroll up|page up": ("scroll", "up"), "scroll to the top|go to the top|go to the top of the page|go all the way to the top|go up to the top|go back to the top": ("scroll", "top"),
+    "scroll to the bottom|go to the bottom|go to the bottom of the page|go all the way to the bottom|go down to the bottom|go back to the bottom": ("scroll", "bottom"), "copy|copy that|copy this": ("shortcut", "copy"), "paste|paste that|paste it": ("shortcut", "paste"),
     "undo|undo that": ("shortcut", "undo"), "redo|redo that": ("shortcut", "redo"), "save|save it|save this": ("shortcut", "save"),
     "new window|open a new window|open new window": ("shortcut", "new_window"),
     "select all|highlight all|select everything|highlight everything": ("shortcut", "select_all"), "new tab|open a new tab|open new tab|open a tab|open another tab": ("shortcut", "new_tab"),

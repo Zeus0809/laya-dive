@@ -437,6 +437,30 @@ class Distances(unittest.TestCase):
         self.assertEqual(hands.read("move mouse to the right")[1], {"x": 1, "y": 0, "unit": "in"})
         self.assertEqual(hands.read("scroll all the way down"), None)
 
+    def test_go(self):
+        for said, x, y in (
+            ("go up", 0, -1), ("Go down.", 0, 1), ("go left", -1, 0), ("go right", 1, 0), ("go write", 1, 0), ("go to the left", -1, 0), ("go right 2 inches", 2, 0), ("Go right to inches.", 2, 0),
+            ("go up half an inch", 0, -0.5), ("Go up half and inch.", 0, -0.5), ("go 3 inches down", 0, 3), ("go left 2 inches and up 1 inch", -2, -1), ("go down a little", 0, 0.25), ("go up twice", 0, -2), ("go left five", -5, 0),
+        ):  # fmt: skip
+            self.assertEqual(hands.read(said)[:2], ("move", {"x": x, "y": y, "unit": "in"}), said)
+        for said, x, y in (
+            ("go all the way up", 0, -1), ("Go all the way down.", 0, 1), ("go all the way left", -1, 0), ("go all the way right", 1, 0), ("go all the way to the right", 1, 0),
+            ("go left all the way", -1, 0), ("go all the way up and all the way to the left", -1, -1),
+        ):  # fmt: skip
+            self.assertEqual(hands.read(said)[:2], ("move", {"x": x * 60, "y": y * 60, "unit": "in", "edge": True}), said)
+        # Said to the end, without asking the model.
+        self.assertEqual([r[1].kind for r in agent().run("Go up 2 inches, then go all the way left and click")], ["move", "move", "pointer"])
+
+    def test_go_somewhere_else(self):
+        # Without the model, which once clicked something instead.
+        for said, way in (("Go to the top.", "top"), ("go to the bottom", "bottom"), ("go down to the bottom", "bottom"), ("go up to the top", "top"), ("go to the bottom of the page", "bottom"), ("go all the way to the top", "top")):
+            self.assertEqual(parse.exact(said), ("scroll", way), said)
+            self.assertEqual(agent().run(said)[0][1].kind, "scroll", said)
+        for said in ("go to the top", "go to the bottom", "go down to the bottom", "go all the way to the bottom of the page", "go down the page", "go down 3 lines", "go left five words", "go up to the title", "go to the right side of the picture"):
+            self.assertIsNone(hands.read(said), said)
+        for said, name in (("go up a folder", "folder_up"), ("go left one word", "word_left"), ("go one tab to the right", "next_tab"), ("go to the end of the line", "line_end")):
+            self.assertEqual(hands.read(said)[1]["name"], name, said)
+
     def test_other_things_that_move(self):
         for said in ("move left", "move the window right 2 inches", "move right", "move the cursor to the left of the picture", "right", "drag the photo right"):
             got = hands.read(said)
